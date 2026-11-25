@@ -1,0 +1,11 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-harness-lab"
+version = "0.1.0"
+description = "Small harness-control layer around smolagents ToolCallingAgent for measuring reliability and safety."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []

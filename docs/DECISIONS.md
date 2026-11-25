@@ -1,0 +1,17 @@
+# Decisions Log
+
+Dated architectural and implementation decisions for Agent Harness Lab.
+
+## 2026-11-25 — M0.1: Initial plan defaults and environment setup
+
+- **Q1 (Spec filename):** Renamed `Agent Harness Lab build plan.md` to `PLAN.md` (contents unchanged) so internal references match.
+- **Q2 (Package manager & lockfile):** Using `python -m venv .venv` + `pip` + `requirements.lock` instead of `uv`, because `uv` is not installed on the local machine (`PLAN.md` §2 allows `uv` or `pip` with a lockfile). An isolated `.venv/` prevents conflicts with global Python packages.
+- **Q3 (Python version):** Targeting `>=3.12` (`Python 3.12.10` installed locally), overriding the proposed `3.11` default per user preference.
+- **Q4 (Model client extra):** Approved `smolagents[openai]` with `OpenAIServerModel` so one client supports OpenAI-compatible hosted free tiers and optional local servers (e.g., Ollama).
+- **Q5 (M0 probe script isolation):** `scripts/m0_probe.py` uses a throwaway inline scripted model locally inside the script rather than `src/hlab/models/scripted.py`, keeping M0 free of harness code.
+- **Q6 (M0 evidence):** Store small raw JSON dumps under `docs/m0/` (UTF-8, no secrets) and cite them in `docs/M0_FINDINGS.md`.
+- **Q7 (OpenInference):** Do not evaluate or install OpenInference (not on `PLAN.md` §2 library list); use manual OpenTelemetry only in M3.
+- **Q8–Q11 (ScriptedModel & replay):** Linear scripts only; golden expectations keyed per `(scenario, script, version)`; `ScriptedModel` raises `ScriptExhaustedError` on exhaustion (runner grades DB state and records `script_exhausted`); `repeat_last: true` supported for step-limit scenarios (R4); `tests/golden/expected.yaml` written by hand and added to the human-reviewed list.
+- **Q12–Q13 (M1/M2 tracing and graders):** M1/M2 record calls in an in-memory `CallRecord` list (OTel spans added in M3); M1 graders cover task success, call checks, hallucination, steps, `hit_max_steps`, and `framework_errors` (oracle violation metrics added in M2; latency/tokens in M3).
+- **Q14–Q18 (Gateway, oracle, checks, threading):** Denials and invalid args returned as structured JSON strings; transient errors propagate under V0 and re-raise after retries exhaust under V1; impl-level missing order returns JSON; V1 `final_answer_checks` uses generic completion patterns (independent of grader `claims_to_check`); oracle enforces strict `> 2` days late, cumulative refunds `<= total`, approval lifts limit only, role allowlist under `gateway_enforcement`; shared SQLite connection with `check_same_thread=False` (plus `max_tool_threads=1` if supported); all 5 tools registered on the agent so attempts are measurable.
+- **Q19–Q29 (Repo, schema extensions, workflow):** `results/scripted/` gitignored while M3 live cache/traces/results are committed; extend `expect.db` (`refund_for`, `unchanged`) and add `expect.answer_must_match`; add `validation.py`, `checks.py`, `wrapping.py`, and `expected.yaml` to the human-reviewed list; keep `hang_s` in unit tests unless needed; start V1 `max_steps` at 6 (tune from M0); count tool execution errors separately from `framework_errors` (`tool_errors`); commit per task and tag per milestone (`m0`, `m1`, ...).
