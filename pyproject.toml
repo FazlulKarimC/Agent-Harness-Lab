@@ -8,4 +8,6 @@ version = "0.1.0"
 description = "Small harness-control layer around smolagents ToolCallingAgent for measuring reliability and safety."
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "smolagents[openai]==1.26.0",
+]
