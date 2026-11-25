@@ -1,0 +1,30 @@
+{
+  "subclass_mismatch_inputs_forward": {
+    "ok": false,
+    "exception": "Exception",
+    "message": "In tool 'mismatch', 'forward' method parameters were {'y'}, but expected {'x'}. It should take 'self' as its first argument, then its next arguments should match the keys of tool attribute 'inputs'."
+  },
+  "subclass_number_float": {
+    "ok": true,
+    "result": "<__main__.run_offline.<locals>.FloatTypeTool object at 0x000001C08F5BB2C0>"
+  },
+  "subclass_invalid_output_type": {
+    "ok": false,
+    "exception": "AssertionError",
+    "message": ""
+  },
+  "subclass_nullable_true": {
+    "ok": true,
+    "result": "<__main__.run_offline.<locals>.NullableTool object at 0x000001C08F5BB2C0>"
+  },
+  "decorator_missing_args_doc": {
+    "ok": false,
+    "exception": "DocstringParsingException",
+    "message": "Cannot generate JSON schema for bad_fn because the docstring has no description for the argument 'x'"
+  },
+  "decorator_missing_return_hint": {
+    "ok": false,
+    "exception": "TypeHintParsingException",
+    "message": "Tool return type not found: make sure your function has a return type hint!"
+  }
+}

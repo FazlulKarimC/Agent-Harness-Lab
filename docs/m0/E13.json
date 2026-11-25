@@ -1,0 +1,42 @@
+{
+  "smolagents_version": "1.26.0",
+  "signatures": {
+    "Model.__init__": "(self, flatten_messages_as_text: bool = False, tool_name_key: str = 'name', tool_arguments_key: str = 'arguments', model_id: str | None = None, **kwargs)",
+    "Model.generate": "(self, messages: list[smolagents.models.ChatMessage], stop_sequences: list[str] | None = None, response_format: dict[str, str] | None = None, tools_to_call_from: list[smolagents.tools.Tool] | None = None, **kwargs) -> smolagents.models.ChatMessage",
+    "Model.__call__": "(self, *args, **kwargs)",
+    "ApiModel.__init__": "(self, model_id: str, custom_role_conversions: dict[str, str] | None = None, client: typing.Any | None = None, requests_per_minute: float | None = None, retry: bool = True, **kwargs)",
+    "OpenAIServerModel.__init__": "(self, model_id: str, api_base: str | None = None, api_key: str | None = None, organization: str | None = None, project: str | None = None, client_kwargs: dict[str, typing.Any] | None = None, custom_role_conversions: dict[str, str] | None = None, flatten_messages_as_text: bool = False, **kwargs)",
+    "OpenAIServerModel.generate": "(self, messages: list[smolagents.models.ChatMessage | dict], stop_sequences: list[str] | None = None, response_format: dict[str, str] | None = None, tools_to_call_from: list[smolagents.tools.Tool] | None = None, **kwargs) -> smolagents.models.ChatMessage",
+    "ToolCallingAgent.__init__": "(self, tools: list[smolagents.tools.Tool], model: smolagents.models.Model, prompt_templates: smolagents.agents.PromptTemplates | None = None, planning_interval: int | None = None, stream_outputs: bool = False, max_tool_threads: int | None = None, **kwargs)",
+    "MultiStepAgent.__init__": "(self, tools: list[smolagents.tools.Tool], model: smolagents.models.Model, prompt_templates: smolagents.agents.PromptTemplates | None = None, instructions: str | None = None, max_steps: int = 20, add_base_tools: bool = False, verbosity_level: smolagents.monitoring.LogLevel = <LogLevel.INFO: 1>, managed_agents: list | None = None, step_callbacks: list[collections.abc.Callable] | dict[typing.Type[smolagents.memory.MemoryStep], collections.abc.Callable | list[collections.abc.Callable]] | None = None, planning_interval: int | None = None, name: str | None = None, description: str | None = None, provide_run_summary: bool = False, final_answer_checks: list[collections.abc.Callable] | None = None, return_full_result: bool = False, logger: smolagents.monitoring.AgentLogger | None = None)",
+    "MultiStepAgent.run": "(self, task: str, stream: bool = False, reset: bool = True, images: list['PIL.Image.Image'] | None = None, additional_args: dict | None = None, max_steps: int | None = None, return_full_result: bool | None = None) -> typing.Any | smolagents.agents.RunResult",
+    "ChatMessage": "(role: smolagents.models.MessageRole, content: str | list[dict[str, typing.Any]] | None = None, tool_calls: list[smolagents.models.ChatMessageToolCall] | None = None, raw: typing.Any | None = None, token_usage: smolagents.monitoring.TokenUsage | None = None) -> None",
+    "ChatMessageToolCall": "(function: smolagents.models.ChatMessageToolCallFunction, id: str, type: str) -> None",
+    "ChatMessageToolCallFunction": "(arguments: Any, name: str, description: str | None = None) -> None",
+    "TokenUsage": "(input_tokens: int, output_tokens: int) -> None",
+    "CallbackRegistry.callback": "(self, memory_step, **kwargs)"
+  },
+  "final_answer_tool": {
+    "inputs": {
+      "answer": {
+        "type": "any",
+        "description": "The final answer to the problem"
+      }
+    },
+    "output_type": "any"
+  },
+  "requests_per_minute_on_ApiModel": true,
+  "authorized_types": [
+    "string",
+    "boolean",
+    "integer",
+    "number",
+    "image",
+    "audio",
+    "array",
+    "object",
+    "any",
+    "null"
+  ],
+  "validate_final_answer_source": "    def _validate_final_answer(self, final_answer: Any):\n        for check_function in self.final_answer_checks:\n            try:\n                assert check_function(final_answer, self.memory, agent=self)\n            except Exception as e:\n                raise AgentError(f\"Check {check_function.__name__} failed with error: {e}\", self.logger)\n"
+}
