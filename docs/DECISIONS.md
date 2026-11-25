@@ -29,3 +29,12 @@ Dated architectural and implementation decisions for Agent Harness Lab.
   2. Google Gemini OpenAI-compatible free tier (`gemini-2.5-flash` via `https://generativelanguage.googleapis.com/v1beta/openai/`).
   3. OpenRouter free-tier tool-calling models via `https://openrouter.ai/api/v1`.
   4. Optional local fallback: Ollama (`qwen2.5:7b-instruct` or similar via `http://localhost:11434/v1`) for bulk runs if API quota is tight.
+
+## 2026-11-25 — M0.4 / M0.6: Plan adjustments from offline `smolagents==1.26.0` probes
+
+- **`ScriptedModel` max-steps summary response:** When `max_steps` is hit, `smolagents==1.26.0` makes one extra `model.generate(..., tools_to_call_from=None)` call (`E9`). `ScriptedModel` will return a plain assistant text message when `tools_to_call_from is None` instead of advancing the tool script or raising `ScriptExhaustedError`.
+- **Handling `ScriptExhaustedError` in `runner.py`:** `smolagents` wraps exceptions raised in `Model.generate` inside `AgentGenerationError` (`E9`). `runner.py` will catch `AgentGenerationError`, check if its cause/message is `ScriptExhaustedError`, and grade the partial memory/DB state as `outcome="script_exhausted"`.
+- **Single tool worker thread + `check_same_thread=False`:** `ToolCallingAgent` executes tools inside `ThreadPoolExecutor` workers even when `max_tool_threads=1` (`E10`). `runner.py` will pass `max_tool_threads=1` and `create_db()` will set `check_same_thread=False` so SQLite calls never run concurrently or fail thread-affinity checks.
+- **V2 instruction hook:** Pass untrusted-data instructions via `ToolCallingAgent(..., instructions=...)` (`E11`), avoiding fragile `prompt_templates` overrides.
+- **V1 `final_answer_checks` error reporting & `max_steps`:** `check_*` functions accept `(final_answer, memory, agent=None)` and raise `ValueError("<reason>")` rather than returning `False` so the model sees an informative error (`E7`). Keep V1 `max_steps = 6` (each rejection costs 1 step).
+- **`framework_errors` vs `tool_errors`:** Count `AgentParsingError`, `AgentToolCallError` (`E3`–`E5`), and unknown-tool `AgentToolExecutionError` (`E2`) from `ActionStep.error` as `framework_errors`; count tool execution failures from `ToolGateway.calls` separately as `tool_errors` (`E6`).
