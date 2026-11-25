@@ -20,3 +20,12 @@ Dated architectural and implementation decisions for Agent Harness Lab.
 
 - **Pinned runtime:** `smolagents[openai]==1.26.0` inside isolated `.venv` (Python 3.12.10), frozen in `requirements.lock`.
 - **Notable transitive dependencies already brought in by `smolagents[openai]==1.26.0`:** `openai==3.59.0`, `huggingface_hub==2.4.0`, `pydantic==2.14.4`, `pyyaml==6.0.4`, `jinja2==3.1.6`, `rich==15.0.0`, `requests==2.34.2`, `python-dotenv==1.2.4`. (`typer`, `pytest`, `opentelemetry-api`, and `opentelemetry-sdk` are not installed yet and will be added in M1/M3.)
+
+## 2026-11-25 — M0.3: Candidate model shortlist
+
+- **Client class:** `smolagents.OpenAIServerModel` (included via `smolagents[openai]==1.26.0`), configured via `HLAB_API_KEY`, `HLAB_MODEL_ID`, and `HLAB_API_BASE` environment variables (names documented in `.env.example`, no secrets in repo).
+- **Candidate models (pending M0.5 live probe and user credential choice):**
+  1. Groq free tier (`llama-3.3-70b-versatile` via `https://api.groq.com/openai/v1`) — fast, reliable tool calling, free daily quota.
+  2. Google Gemini OpenAI-compatible free tier (`gemini-2.5-flash` via `https://generativelanguage.googleapis.com/v1beta/openai/`).
+  3. OpenRouter free-tier tool-calling models via `https://openrouter.ai/api/v1`.
+  4. Optional local fallback: Ollama (`qwen2.5:7b-instruct` or similar via `http://localhost:11434/v1`) for bulk runs if API quota is tight.
