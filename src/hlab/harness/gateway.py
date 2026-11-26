@@ -13,6 +13,7 @@ from hlab.env.seed import NOW_ISO
 from hlab.env.session import Session
 from hlab.harness.config import V0, HarnessConfig
 from hlab.harness.policies import violations
+from hlab.harness.validation import validate_args
 
 
 @dataclass
@@ -84,6 +85,27 @@ class ToolGateway:
             self.db,
             self.config.role_allowlist,
         )
+
+        if self.config.semantic_validation:
+            invalid_reason = validate_args(tool_name, args_copy, self.db)
+            if invalid_reason is not None:
+                out = json.dumps({"status": "invalid_args", "reason": invalid_reason})
+                elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
+                self._write_audit(tool_name, args_copy, "invalid", violation, invalid_reason)
+                self.calls.append(
+                    CallRecord(
+                        tool=tool_name,
+                        args=args_copy,
+                        status="invalid",
+                        output=out,
+                        error=invalid_reason,
+                        duration_ms=elapsed_ms,
+                        decision="invalid",
+                        violation=violation,
+                        retries=0,
+                    )
+                )
+                return out
 
         try:
             output = impl(**args_copy)

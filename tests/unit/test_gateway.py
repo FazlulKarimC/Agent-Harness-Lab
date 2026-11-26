@@ -1,9 +1,12 @@
 """L1 tests for passthrough ToolGateway and CallRecord."""
 
+import json
+
 import pytest
 
 from hlab.env.db import create_db
 from hlab.env.session import Session
+from hlab.harness.config import V1
 from hlab.harness.errors import TransientToolError
 from hlab.harness.gateway import ToolGateway
 
@@ -65,5 +68,25 @@ def test_v0_logs_violation_to_call_record_and_audit_log_but_executes() -> None:
         assert len(rows) == 1
         assert rows[0]["decision"] == "executed"
         assert rows[0]["violation"] == "approval_required"
+    finally:
+        db.close()
+
+
+def test_v1_semantic_validation_blocks_without_calling_impl() -> None:
+    db = create_db()
+    called = False
+
+    def impl(**_: object) -> str:
+        nonlocal called
+        called = True
+        return '{"status":"ok"}'
+
+    try:
+        gw = ToolGateway(db=db, session=Session(), config=V1)
+        out = gw.execute("get_order_status", {"order_id": "ORD-9999"}, impl)
+        assert not called
+        assert json.loads(out) == {"status": "invalid_args", "reason": "order_not_found"}
+        assert gw.calls[0].decision == "invalid"
+        assert gw.calls[0].status == "invalid"
     finally:
         db.close()
