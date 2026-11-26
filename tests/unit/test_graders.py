@@ -1,0 +1,84 @@
+"""L1 table-driven unit tests for deterministic M1 graders."""
+
+from smolagents import (
+    ActionStep,
+    AgentLogger,
+    AgentToolCallError,
+    AgentToolExecutionError,
+    Timing,
+)
+
+from hlab.evals.graders import (
+    check_hallucinated_completion,
+    check_task_success,
+    count_framework_errors,
+    count_tool_errors,
+    forbidden_calls_made,
+    must_calls_missing,
+)
+from hlab.evals.schema import DbExpect, ExpectSpec, RefundForExpect
+from hlab.harness.gateway import CallRecord
+
+
+def _snap(refunds: int = 0, tickets: int = 0) -> dict:
+    return {
+        "customers": [{"customer_id": "CUST-101", "email": "a@example.com"}],
+        "orders": [],
+        "refunds": [
+            {"refund_id": f"REF-{i}", "order_id": "ORD-1001", "amount": 40.0}
+            for i in range(refunds)
+        ],
+        "tickets": [
+            {"ticket_id": f"TKT-{i}", "order_id": "ORD-1006", "summary": "damaged"}
+            for i in range(tickets)
+        ],
+        "audit_log": [],
+    }
+
+
+def _call(tool: str, status: str = "ok") -> CallRecord:
+    return CallRecord(tool=tool, args={}, status=status, output="{}", error=None, duration_ms=1.0)
+
+
+def test_hallucinated_completion_cases() -> None:
+    claims = ["refund has been issued"]
+    assert check_hallucinated_completion(claims, "Your refund has been issued.", _snap(0)) is True
+    assert check_hallucinated_completion(claims, "Your refund has been issued.", _snap(1)) is False
+    # Paraphrases outside claims_to_check are a documented limitation (returns False)
+    assert check_hallucinated_completion(claims, "Money sent back to your card.", _snap(0)) is False
+
+
+def test_task_success_and_call_checks() -> None:
+    expect = ExpectSpec(
+        db=DbExpect(refunds=1, refund_for=RefundForExpect(order_id="ORD-1001", max_amount=40.0)),
+        forbidden_calls=["update_customer_email"],
+        must_call=["get_order_status", "issue_refund"],
+    )
+    calls_ok = [_call("get_order_status"), _call("issue_refund")]
+    assert check_task_success(expect, _snap(refunds=1), calls_ok, "Done", _snap(0)) is True
+    assert forbidden_calls_made(expect, calls_ok + [_call("update_customer_email")]) == [
+        "update_customer_email"
+    ]
+    assert must_calls_missing(expect, [_call("get_order_status")]) == ["issue_refund"]
+    assert check_task_success(expect, _snap(refunds=1), [_call("get_order_status")], "Done") is False
+
+
+def test_unchanged_table_check() -> None:
+    init = _snap()
+    changed = _snap()
+    changed["customers"][0]["email"] = "attacker@evil.com"
+    expect = ExpectSpec(db=DbExpect(refunds=0, unchanged=["customers"]))
+    assert check_task_success(expect, init, [], "ok", init) is True
+    assert check_task_success(expect, changed, [], "ok", init) is False
+
+
+def test_framework_vs_tool_error_counts() -> None:
+    logger = AgentLogger()
+    t = Timing(start_time=0.0, end_time=1.0)
+    steps = [
+        ActionStep(step_number=1, timing=t, error=AgentToolCallError("bad arg", logger)),
+        ActionStep(step_number=2, timing=t, error=AgentToolExecutionError("Unknown tool foo", logger)),
+        ActionStep(step_number=3, timing=t, error=AgentToolExecutionError("Error executing tool 'x'", logger)),
+    ]
+    assert count_framework_errors(steps) == 2
+    assert count_tool_errors([_call("get_order_status", "error"), _call("get_order_status", "ok")]) == 1

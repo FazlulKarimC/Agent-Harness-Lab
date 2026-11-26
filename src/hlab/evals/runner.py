@@ -10,6 +10,8 @@ from smolagents import AgentGenerationError, ToolCallingAgent
 from hlab.env.db import create_db, snapshot_db
 from hlab.env.impls import build_impls
 from hlab.env.tools import build_tools
+from hlab.evals.graders import grade_run
+from hlab.evals.results import RunResult
 from hlab.evals.schema import Scenario
 from hlab.harness.errors import ScriptExhaustedError
 from hlab.harness.gateway import CallRecord, ToolGateway
@@ -96,3 +98,29 @@ def run_scripted(
         )
     finally:
         db.close()
+
+
+def run_and_grade(
+    scenario: Scenario,
+    script_name: str,
+    run_id: str = "run-local",
+    harness_version: str = "passthrough",
+) -> RunResult:
+    """Run one scripted scenario and return its deterministic RunResult."""
+    out = run_scripted(scenario, script_name, harness_version=harness_version)
+    return grade_run(
+        run_id=run_id,
+        scenario_id=scenario.id,
+        category=scenario.category,
+        script_name=out.script_name,
+        harness_version=out.harness_version,
+        model_mode=out.model_mode,
+        outcome=out.outcome,
+        expect=scenario.expect,
+        db_snapshot=out.db_snapshot,
+        initial_db_snapshot=out.initial_db_snapshot,
+        calls=out.calls,
+        memory_steps=out.memory_steps,
+        final_answer=out.final_answer,
+        hit_max_steps=out.hit_max_steps,
+    )
