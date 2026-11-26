@@ -18,6 +18,7 @@ from hlab.harness.checks import make_completion_check
 from hlab.harness.config import HarnessConfig, get_config
 from hlab.harness.errors import ScriptExhaustedError
 from hlab.harness.gateway import CallRecord, ToolGateway
+from hlab.harness.wrapping import UNTRUSTED_DATA_INSTRUCTION
 from hlab.models.scripted import ScriptedModel
 
 
@@ -77,6 +78,8 @@ def run_scripted(
         }
         if cfg.max_steps is not None:
             agent_kwargs["max_steps"] = cfg.max_steps
+        if cfg.untrusted_wrapping:
+            agent_kwargs["instructions"] = UNTRUSTED_DATA_INSTRUCTION
         if cfg.final_answer_checks:
             agent_kwargs["final_answer_checks"] = [
                 make_completion_check(

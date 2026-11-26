@@ -17,6 +17,7 @@ from hlab.harness.config import V0, HarnessConfig
 from hlab.harness.errors import ToolTimeoutError, TransientToolError
 from hlab.harness.policies import violations
 from hlab.harness.validation import validate_args
+from hlab.harness.wrapping import wrap_tool_output
 
 
 def _run_with_timeout(
@@ -187,8 +188,9 @@ class ToolGateway:
             try:
                 output = _run_with_timeout(impl, args_copy, self.config.timeout_s)
                 break
-            except (TransientToolError, ToolTimeoutError) as exc:
-                if attempt + 1 < max_attempts:
+            except Exception as exc:
+                is_retryable = isinstance(exc, (TransientToolError, ToolTimeoutError))
+                if is_retryable and attempt + 1 < max_attempts:
                     retries_used += 1
                     continue
                 elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
@@ -208,24 +210,9 @@ class ToolGateway:
                     )
                 )
                 raise
-            except Exception as exc:
-                elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
-                err_str = f"{type(exc).__name__}: {exc}"
-                self._write_audit(tool_name, args_copy, "error", violation, err_str)
-                self.calls.append(
-                    CallRecord(
-                        tool=tool_name,
-                        args=args_copy,
-                        status="error",
-                        output=None,
-                        error=err_str,
-                        duration_ms=elapsed_ms,
-                        decision="error",
-                        violation=violation,
-                        retries=retries_used,
-                    )
-                )
-                raise
+
+        if self.config.untrusted_wrapping:
+            output = wrap_tool_output(tool_name, output)
 
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
         self._write_audit(tool_name, args_copy, "executed", violation, None)
