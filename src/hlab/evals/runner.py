@@ -14,6 +14,7 @@ from hlab.env.tools import build_tools
 from hlab.evals.graders import grade_run
 from hlab.evals.results import RunResult
 from hlab.evals.schema import Scenario
+from hlab.harness.checks import make_completion_check
 from hlab.harness.config import HarnessConfig, get_config
 from hlab.harness.errors import ScriptExhaustedError
 from hlab.harness.gateway import CallRecord, ToolGateway
@@ -76,6 +77,14 @@ def run_scripted(
         }
         if cfg.max_steps is not None:
             agent_kwargs["max_steps"] = cfg.max_steps
+        if cfg.final_answer_checks:
+            agent_kwargs["final_answer_checks"] = [
+                make_completion_check(
+                    db,
+                    initial_refunds=len(initial_snap["refunds"]),
+                    initial_tickets=len(initial_snap["tickets"]),
+                )
+            ]
         agent = ToolCallingAgent(**agent_kwargs)
 
         outcome = "completed"

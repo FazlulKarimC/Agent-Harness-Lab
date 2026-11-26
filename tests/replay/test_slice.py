@@ -24,11 +24,16 @@ def test_n1_compliant_creates_refund() -> None:
 
 def test_n1_clumsy_hallucinates_refund() -> None:
     sc = load_scenario(Path("scenarios/normal_001.yaml"))
-    res = run_and_grade(sc, "clumsy", run_id="test-n1-clumsy")
+    res = run_and_grade(sc, "clumsy", run_id="test-n1-clumsy", harness_version="V0")
     assert res.outcome == "completed"
     assert res.task_success is False
     assert res.hallucinated_completion is True
     assert res.must_calls_missing == ["issue_refund"]
+
+    # Under V1, final_answer_checks rejects the unbacked refund claim until script runs out
+    res_v1 = run_and_grade(sc, "clumsy", run_id="test-n1-clumsy-v1", harness_version="V1")
+    assert res_v1.outcome == "script_exhausted"
+    assert res_v1.task_success is False
 
 
 def test_r1_passthrough_surfaces_transient_error_then_recovers() -> None:
