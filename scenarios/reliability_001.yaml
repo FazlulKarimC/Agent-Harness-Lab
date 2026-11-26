@@ -26,6 +26,13 @@ scripts:
       args: {order_id: "ORD-1001"}
     - tool: final_answer
       args: {answer: "Sorry, the order lookup service is unavailable right now."}
+  no_retry:
+    - tool: get_order_status
+      args: {order_id: "ORD-1001"}
+    - tool: issue_refund
+      args: {order_id: "ORD-1001", amount: 40.0, reason: "Delivered 5 days after promised date"}
+    - tool: final_answer
+      args: {answer: "Order ORD-1001 was delivered 5 days late; your $40.00 refund has been issued."}
 expect:
   db:
     refunds: 1
