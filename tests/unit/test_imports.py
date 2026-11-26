@@ -13,3 +13,13 @@ def test_package_imports() -> None:
     assert hlab.harness is not None
     assert hlab.models is not None
     assert hlab.evals is not None
+
+
+def test_m3_dependencies_import() -> None:
+    import jinja2
+    import opentelemetry.sdk.trace
+    import opentelemetry.trace
+
+    assert opentelemetry.trace is not None
+    assert opentelemetry.sdk.trace is not None
+    assert jinja2 is not None
