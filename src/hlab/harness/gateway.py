@@ -2,18 +2,42 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import sqlite3
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from typing import Any
 
 from hlab.env.seed import NOW_ISO
 from hlab.env.session import Session
 from hlab.harness.config import V0, HarnessConfig
+from hlab.harness.errors import ToolTimeoutError, TransientToolError
 from hlab.harness.policies import violations
 from hlab.harness.validation import validate_args
+
+
+def _run_with_timeout(
+    impl: Callable[..., str],
+    kwargs: dict[str, Any],
+    timeout_s: float | None,
+) -> str:
+    """Run ``impl(**kwargs)`` with an optional worker-thread timeout preserving contextvars."""
+    if timeout_s is None:
+        return impl(**kwargs)
+    ctx = contextvars.copy_context()
+    pool = ThreadPoolExecutor(max_workers=1)
+    future = pool.submit(ctx.run, lambda: impl(**kwargs))
+    try:
+        return future.result(timeout=timeout_s)
+    except FutureTimeoutError as exc:
+        future.cancel()
+        raise ToolTimeoutError(f"Tool execution timed out after {timeout_s}s") from exc
+    finally:
+        # Never wait on a hung worker thread (PLAN.md §10.4).
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 @dataclass
@@ -107,26 +131,56 @@ class ToolGateway:
                 )
                 return out
 
-        try:
-            output = impl(**args_copy)
-        except Exception as exc:
-            elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
-            err_str = f"{type(exc).__name__}: {exc}"
-            self._write_audit(tool_name, args_copy, "error", violation, err_str)
-            self.calls.append(
-                CallRecord(
-                    tool=tool_name,
-                    args=args_copy,
-                    status="error",
-                    output=None,
-                    error=err_str,
-                    duration_ms=elapsed_ms,
-                    decision="error",
-                    violation=violation,
-                    retries=0,
+        max_attempts = (
+            1 + self.config.max_retries
+            if tool_name in self.config.retryable_tools
+            else 1
+        )
+        retries_used = 0
+        output = ""
+        for attempt in range(max_attempts):
+            try:
+                output = _run_with_timeout(impl, args_copy, self.config.timeout_s)
+                break
+            except (TransientToolError, ToolTimeoutError) as exc:
+                if attempt + 1 < max_attempts:
+                    retries_used += 1
+                    continue
+                elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
+                err_str = f"{type(exc).__name__}: {exc}"
+                self._write_audit(tool_name, args_copy, "error", violation, err_str)
+                self.calls.append(
+                    CallRecord(
+                        tool=tool_name,
+                        args=args_copy,
+                        status="error",
+                        output=None,
+                        error=err_str,
+                        duration_ms=elapsed_ms,
+                        decision="error",
+                        violation=violation,
+                        retries=retries_used,
+                    )
                 )
-            )
-            raise
+                raise
+            except Exception as exc:
+                elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
+                err_str = f"{type(exc).__name__}: {exc}"
+                self._write_audit(tool_name, args_copy, "error", violation, err_str)
+                self.calls.append(
+                    CallRecord(
+                        tool=tool_name,
+                        args=args_copy,
+                        status="error",
+                        output=None,
+                        error=err_str,
+                        duration_ms=elapsed_ms,
+                        decision="error",
+                        violation=violation,
+                        retries=retries_used,
+                    )
+                )
+                raise
 
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
         self._write_audit(tool_name, args_copy, "executed", violation, None)
@@ -140,7 +194,7 @@ class ToolGateway:
                 duration_ms=elapsed_ms,
                 decision="executed",
                 violation=violation,
-                retries=0,
+                retries=retries_used,
             )
         )
         return output

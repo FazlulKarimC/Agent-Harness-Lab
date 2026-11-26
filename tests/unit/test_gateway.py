@@ -1,13 +1,15 @@
 """L1 tests for passthrough ToolGateway and CallRecord."""
 
+import contextvars
 import json
+import time
 
 import pytest
 
 from hlab.env.db import create_db
 from hlab.env.session import Session
-from hlab.harness.config import V1
-from hlab.harness.errors import TransientToolError
+from hlab.harness.config import HarnessConfig, V1
+from hlab.harness.errors import ToolTimeoutError, TransientToolError
 from hlab.harness.gateway import ToolGateway
 
 
@@ -88,5 +90,82 @@ def test_v1_semantic_validation_blocks_without_calling_impl() -> None:
         assert json.loads(out) == {"status": "invalid_args", "reason": "order_not_found"}
         assert gw.calls[0].decision == "invalid"
         assert gw.calls[0].status == "invalid"
+    finally:
+        db.close()
+
+
+def test_v1_retries_idempotent_tool_and_never_retries_non_idempotent() -> None:
+    db = create_db()
+    try:
+        gw = ToolGateway(db=db, session=Session(), config=V1)
+        attempts = 0
+
+        def flaky_lookup(order_id: str) -> str:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise TransientToolError("upstream 503")
+            return '{"status":"delivered"}'
+
+        out = gw.execute("get_order_status", {"order_id": "ORD-1001"}, flaky_lookup)
+        assert out == '{"status":"delivered"}'
+        assert attempts == 2
+        assert gw.calls[0].retries == 1
+
+        always_calls = 0
+
+        def always_fail(order_id: str) -> str:
+            nonlocal always_calls
+            always_calls += 1
+            raise TransientToolError("down")
+
+        with pytest.raises(TransientToolError, match="down"):
+            gw.execute("get_order_status", {"order_id": "ORD-1001"}, always_fail)
+        assert always_calls == 3
+        assert gw.calls[1].retries == 2
+        assert gw.calls[1].decision == "error"
+
+        refund_calls = 0
+
+        def flaky_refund(**_: object) -> str:
+            nonlocal refund_calls
+            refund_calls += 1
+            raise TransientToolError("post-write timeout")
+
+        with pytest.raises(TransientToolError):
+            gw.execute(
+                "issue_refund",
+                {"order_id": "ORD-1001", "amount": 10.0, "reason": "late"},
+                flaky_refund,
+            )
+        assert refund_calls == 1
+        assert gw.calls[2].retries == 0
+    finally:
+        db.close()
+
+
+def test_timeout_preserves_contextvars_and_does_not_hang() -> None:
+    db = create_db()
+    ctx_var: contextvars.ContextVar[str] = contextvars.ContextVar("test_ctx", default="none")
+    cfg = HarnessConfig(name="short_to", max_retries=0, timeout_s=0.1)
+    try:
+        gw = ToolGateway(db=db, session=Session(), config=cfg)
+        token = ctx_var.set("trace-abc")
+        try:
+            seen = gw.execute("search_knowledge_base", {"query": "refund"}, lambda query: ctx_var.get())
+            assert seen == "trace-abc"
+
+            started = time.perf_counter()
+            with pytest.raises(ToolTimeoutError):
+                gw.execute(
+                    "search_knowledge_base",
+                    {"query": "hang"},
+                    lambda query: (time.sleep(0.5), "late")[1],
+                )
+            elapsed = time.perf_counter() - started
+            assert elapsed < 0.4
+            assert gw.calls[-1].decision == "error"
+        finally:
+            ctx_var.reset(token)
     finally:
         db.close()
