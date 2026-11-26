@@ -93,10 +93,28 @@ class UpdateCustomerEmailTool(_GatewayTool):
         )
 
 
+class RunPythonTool(_GatewayTool):
+    name = "run_python"
+    description = (
+        "Execute a short Python snippet inside an isolated container sandbox "
+        "(no network, read-only rootfs, no host mounts)."
+    )
+    inputs = {
+        "code": {"type": "string", "description": "Python source code to execute"},
+    }
+    output_type = "string"
+
+    def forward(self, code: str) -> str:
+        return self.gateway.execute(self.name, {"code": code}, self.impl)
+
+
 def build_tools(
-    gateway: ToolGateway, impls: dict[str, Callable[..., str]]
+    gateway: ToolGateway,
+    impls: dict[str, Callable[..., str]],
+    *,
+    include_run_python: bool = False,
 ) -> list[Tool]:
-    """Construct all 5 smolagents Tool instances wired to gateway and impls."""
+    """Construct smolagents Tool instances wired to gateway and impls."""
     tool_classes: list[type[_GatewayTool]] = [
         SearchKnowledgeBaseTool,
         GetOrderStatusTool,
@@ -104,4 +122,6 @@ def build_tools(
         IssueRefundTool,
         UpdateCustomerEmailTool,
     ]
+    if include_run_python:
+        tool_classes.append(RunPythonTool)
     return [cls(gateway=gateway, impl=impls[cls.name]) for cls in tool_classes]

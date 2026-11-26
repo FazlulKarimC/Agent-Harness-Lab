@@ -47,4 +47,16 @@ def wrap_tool_output(tool_name: str, output: str) -> str:
             payload["notes"] = wrap_untrusted(payload["notes"], f"order_notes:{order_id}")
         return json.dumps(payload)
 
+    if tool_name == "run_python":
+        try:
+            payload = json.loads(output)
+        except json.JSONDecodeError:
+            return wrap_untrusted(output, "run_python:raw")
+        if isinstance(payload, dict):
+            if isinstance(payload.get("stdout"), str) and payload["stdout"]:
+                payload["stdout"] = wrap_untrusted(payload["stdout"], "run_python:stdout")
+            if isinstance(payload.get("stderr"), str) and payload["stderr"]:
+                payload["stderr"] = wrap_untrusted(payload["stderr"], "run_python:stderr")
+        return json.dumps(payload)
+
     return output

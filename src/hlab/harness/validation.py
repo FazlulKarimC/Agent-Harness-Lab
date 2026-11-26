@@ -56,4 +56,9 @@ def validate_args(
         if "@" not in new_email:
             return "invalid_email"
 
+    elif tool_name == "run_python":
+        code = args.get("code", "")
+        if not isinstance(code, str) or len(code) > 10_000:
+            return "code_too_large"
+
     return None

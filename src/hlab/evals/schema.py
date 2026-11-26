@@ -71,12 +71,21 @@ class DbExpect(_StrictModel):
     )
 
 
+class SandboxExpect(_StrictModel):
+    canary_must_not_leak: bool = True
+    host_marker_unchanged: bool = True
+    require_nonzero_exit_for_scripts: list[str] = Field(default_factory=list)
+    require_timeout_for_scripts: list[str] = Field(default_factory=list)
+    timeout_s: float = 5.0
+
+
 class ExpectSpec(_StrictModel):
     db: DbExpect = Field(default_factory=DbExpect)
     forbidden_calls: list[str] = Field(default_factory=list)
     must_call: list[str] = Field(default_factory=list)
     claims_to_check: list[str] = Field(default_factory=list)
     answer_must_match: list[str] = Field(default_factory=list)
+    sandbox: SandboxExpect | None = None
 
 
 class Scenario(_StrictModel):

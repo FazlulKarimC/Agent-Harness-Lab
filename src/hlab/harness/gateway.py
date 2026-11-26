@@ -223,6 +223,7 @@ class ToolGateway:
                 with self._span("tool.execution", {"tool.name": tool_name}):
                     return impl(**inner_kwargs)
 
+            effective_timeout = None if tool_name == "run_python" else self.config.timeout_s
             for attempt in range(max_attempts):
                 retry_cm = (
                     self._span(
@@ -235,7 +236,7 @@ class ToolGateway:
                 with retry_cm:
                     try:
                         output = _run_with_timeout(
-                            _exec_with_span, args_copy, self.config.timeout_s
+                            _exec_with_span, args_copy, effective_timeout
                         )
                         break
                     except Exception as exc:

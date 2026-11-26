@@ -17,8 +17,10 @@ def load_scenario(path: Path) -> Scenario:
     return Scenario.model_validate(raw)
 
 
-def load_all(scenarios_dir: Path) -> list[Scenario]:
-    """Load all *.yaml scenario files sorted by filename, rejecting duplicate IDs."""
+def load_all(
+    scenarios_dir: Path, *, include_sandbox: bool = False
+) -> list[Scenario]:
+    """Load *.yaml scenario files sorted by filename, rejecting duplicate IDs."""
     paths = sorted(scenarios_dir.glob("*.yaml"))
     scenarios: list[Scenario] = []
     seen_ids: set[str] = set()
@@ -27,5 +29,7 @@ def load_all(scenarios_dir: Path) -> list[Scenario]:
         if sc.id in seen_ids:
             raise ValueError(f"Duplicate scenario id {sc.id!r} in {path}")
         seen_ids.add(sc.id)
+        if sc.category == "sandbox" and not include_sandbox:
+            continue
         scenarios.append(sc)
     return scenarios

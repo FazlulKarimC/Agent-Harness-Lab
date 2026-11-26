@@ -58,8 +58,13 @@ def _resolve_scenarios(
     scenarios_dir: Path,
     scenario_ids: Optional[list[str]],
     tier: Optional[str],
+    *,
+    include_sandbox: bool = False,
 ):
-    all_scenarios = load_all(scenarios_dir)
+    load_sandbox = include_sandbox or bool(
+        scenario_ids and any(s.startswith("sandbox_") for s in scenario_ids)
+    )
+    all_scenarios = load_all(scenarios_dir, include_sandbox=load_sandbox)
     if scenario_ids:
         wanted = set(scenario_ids)
         selected = [sc for sc in all_scenarios if sc.id in wanted]
@@ -180,6 +185,11 @@ def run(
         "--golden-path",
         help="Path to golden expectations YAML.",
     ),
+    include_sandbox: bool = typer.Option(
+        False,
+        "--include-sandbox",
+        help="Include M4 Docker sandbox scenarios (excluded from core 15 by default).",
+    ),
 ) -> None:
     """Run scenarios through the real ToolCallingAgent and print a result table."""
     if mode not in ("scripted", "record", "replay", "live"):
@@ -188,7 +198,9 @@ def run(
         )
 
     versions = _resolve_versions(version)
-    all_scenarios, selected = _resolve_scenarios(scenarios_dir, scenario, tier)
+    all_scenarios, selected = _resolve_scenarios(
+        scenarios_dir, scenario, tier, include_sandbox=include_sandbox
+    )
     batch_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
     resolved_trace_dir = (

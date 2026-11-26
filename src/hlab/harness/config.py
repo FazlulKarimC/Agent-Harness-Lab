@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 NON_IDEMPOTENT_TOOLS: frozenset[str] = frozenset(
-    {"issue_refund", "create_support_ticket", "update_customer_email"}
+    {"issue_refund", "create_support_ticket", "update_customer_email", "run_python"}
 )
 IDEMPOTENT_TOOLS: frozenset[str] = frozenset(
     {"search_knowledge_base", "get_order_status"}
@@ -133,3 +133,12 @@ def get_config(name: str) -> HarnessConfig:
             f"Unknown harness version {name!r}; expected one of {sorted(_PRESETS)}"
         )
     return _PRESETS[name]
+
+
+def with_sandbox_tool(config: HarnessConfig) -> HarnessConfig:
+    """Return a copy of *config* whose role_allowlist also permits `run_python`."""
+    extended = {
+        role: frozenset(tools) | {"run_python"}
+        for role, tools in config.role_allowlist.items()
+    }
+    return replace(config, role_allowlist=extended)
