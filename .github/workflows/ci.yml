@@ -25,7 +25,7 @@ jobs:
           pip install --no-deps -e .
 
       - name: Run unit and offline replay tests
-        run: pytest -q
+        run: pytest -m "not live" -q
 
       - name: Verify golden scripted evaluation suite
         run: hlab run --mode scripted --check-golden
