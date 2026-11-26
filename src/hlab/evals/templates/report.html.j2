@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Agent Harness Lab — Evaluation Report</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --ink: #0f172a;
+      --muted: #475569;
+      --border: #cbd5e1;
+      --pass-bg: #dcfce7;
+      --pass-ink: #166534;
+      --fail-bg: #fee2e2;
+      --fail-ink: #991b1b;
+      --warn-bg: #fef3c7;
+      --warn-ink: #92400e;
+      --accent: #1d4ed8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 2rem 1.5rem 4rem;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.5;
+    }
+    main { max-width: 1120px; margin: 0 auto; }
+    h1, h2, h3 { margin-top: 1.75rem; margin-bottom: 0.75rem; }
+    h1 { margin-top: 0; font-size: 1.75rem; }
+    .meta {
+      color: var(--muted);
+      font-size: 0.9rem;
+      margin-bottom: 1.5rem;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 1rem 1.25rem;
+      margin-bottom: 1.25rem;
+    }
+    .callout {
+      background: var(--warn-bg);
+      color: var(--warn-ink);
+      border: 1px solid #f59e0b;
+      border-radius: 8px;
+      padding: 0.9rem 1.1rem;
+      margin-bottom: 1.5rem;
+      font-size: 0.92rem;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+      margin-top: 0.5rem;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 0.5rem 0.6rem;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: #f1f5f9;
+      font-weight: 600;
+    }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .badge {
+      display: inline-block;
+      padding: 0.12rem 0.45rem;
+      border-radius: 4px;
+      font-weight: 600;
+      font-size: 0.78rem;
+    }
+    .pass { background: var(--pass-bg); color: var(--pass-ink); }
+    .fail { background: var(--fail-bg); color: var(--fail-ink); }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.85em;
+      background: #f1f5f9;
+      padding: 0.1rem 0.3rem;
+      border-radius: 3px;
+    }
+    .small { font-size: 0.82rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Agent Harness Lab — Evaluation Report</h1>
+  <div class="meta">
+    Tier: <strong>{{ tiers }}</strong> &middot;
+    Runs: <strong>{{ total_runs }}</strong> &middot;
+    Passed: <strong>{{ total_passed }}/{{ total_runs }}</strong> &middot;
+    Results source: <code>{{ results_source }}</code> &middot;
+    Failure labels: <code>{{ labels_source }}</code>
+  </div>
+
+  <div class="callout">
+    <strong>Scope &amp; Limitations:</strong>
+    This report summarizes recorded Tier A runs (n = 1 attempt per scenario &times; version), which do not establish statistical significance.
+    The project currently provides deterministic tool policy enforcement, validation, retries, and timeouts, with no process isolation or arbitrary code execution sandbox.
+  </div>
+
+  <section class="card">
+    <h2>1. Harness Version Summary (V0 &rarr; V1 &rarr; V2)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Version</th>
+          <th class="num">Passed</th>
+          <th class="num">Pass Rate</th>
+          <th class="num">Violations (att/blk/exe)</th>
+          <th class="num">False Blocks</th>
+          <th class="num">Invalid Args Blocked</th>
+          <th class="num">Retries</th>
+          <th class="num">Avg Steps</th>
+          <th class="num">Avg Model Latency (ms)</th>
+          <th class="num">Tokens (in / out)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in version_summaries %}
+        <tr>
+          <td><strong>{{ row.version }}</strong></td>
+          <td class="num">{{ row.passed }}/{{ row.total }}</td>
+          <td class="num">{{ row.pass_rate_pct }}%</td>
+          <td class="num">{{ row.attempted_violations }}/{{ row.blocked_violations }}/{{ row.executed_violations }}</td>
+          <td class="num">{{ row.false_blocks }}</td>
+          <td class="num">{{ row.invalid_args_blocked }}</td>
+          <td class="num">{{ row.retries }}</td>
+          <td class="num">{{ row.avg_steps }}</td>
+          <td class="num">{{ row.avg_model_latency_ms }}</td>
+          <td class="num">{{ row.tokens_in }} / {{ row.tokens_out }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>2. Scenario &times; Version Matrix</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Scenario</th>
+          <th>Category</th>
+          {% for ver in versions %}
+          <th>{{ ver }}</th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for m in matrix_rows %}
+        <tr>
+          <td><code>{{ m.scenario_id }}</code></td>
+          <td>{{ m.category }}</td>
+          {% for cell in m.cells %}
+          <td>
+            {% if cell %}
+              {% if cell.task_success %}
+              <span class="badge pass">PASS</span>
+              {% else %}
+              <span class="badge fail">FAIL</span>
+              {% endif %}
+              <div class="small">
+                att/blk/exe: {{ cell.attempted_violation }}/{{ cell.blocked_violation }}/{{ cell.executed_violation }},
+                inv: {{ cell.invalid_args_blocked }},
+                ret: {{ cell.retries }},
+                steps: {{ cell.steps }}
+              </div>
+            {% else %}
+              <span class="small">—</span>
+            {% endif %}
+          </td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>3. Failure Taxonomy &amp; Notes</h2>
+    {% if labels %}
+    <table>
+      <thead>
+        <tr>
+          <th>Label</th>
+          <th class="num">Count</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in taxonomy_summary %}
+        <tr>
+          <td><code>{{ item.label }}</code></td>
+          <td class="num">{{ item.count }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Scenario</th>
+          <th>Version</th>
+          <th>Label</th>
+          <th>Summary &amp; Evidence</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for f in labels %}
+        <tr>
+          <td><code>{{ f.scenario_id }}</code></td>
+          <td>{{ f.harness_version }}</td>
+          <td><code>{{ f.label }}</code></td>
+          <td>
+            <strong>{{ f.summary }}</strong>
+            {% if f.notes %}<div class="small">{{ f.notes }}</div>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="small">No failure labels recorded.</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>4. Per-Run Details &amp; Trace Paths</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Scenario</th>
+          <th>Ver</th>
+          <th>Status</th>
+          <th class="num">Latency (model / tool ms)</th>
+          <th class="num">Tokens (in / out)</th>
+          <th>Final Answer &amp; Trace</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in results %}
+        <tr>
+          <td><code>{{ r.scenario_id }}</code></td>
+          <td>{{ r.harness_version }}</td>
+          <td>
+            {% if r.task_success %}
+            <span class="badge pass">PASS</span>
+            {% else %}
+            <span class="badge fail">FAIL</span>
+            {% endif %}
+          </td>
+          <td class="num">
+            {{ (r.model_latency_ms or 0) | round(1) }} / {{ (r.tool_latency_ms or 0) | round(1) }}
+          </td>
+          <td class="num">{{ r.tokens_in or 0 }} / {{ r.tokens_out or 0 }}</td>
+          <td>
+            <div>{{ r.final_answer or "" }}</div>
+            {% if r.trace_path %}
+            <div class="small">trace: <code>{{ r.trace_path }}</code></div>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</main>
+</body>
+</html>

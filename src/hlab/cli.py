@@ -22,6 +22,7 @@ from hlab.evals.golden import (
     load_golden,
 )
 from hlab.evals.loader import load_all
+from hlab.evals.report import generate_report
 from hlab.evals.results import RunResult
 from hlab.evals.runner import run_and_grade, run_and_grade_with_model
 from hlab.evals.table import format_results_table
@@ -410,3 +411,29 @@ def regrade(
 
     typer.echo(format_results_table(results))
     typer.echo(f"\nRe-graded {len(results)} cached run(s) to {out_path}")
+
+
+@app.command()
+def report(
+    results: Path = typer.Option(
+        Path("results/live/tier_a_results.jsonl"),
+        "--results",
+        help="Input JSONL results file.",
+    ),
+    labels: Path = typer.Option(
+        Path("results/failure_labels.yaml"),
+        "--labels",
+        help="Input hand-labeled failure taxonomy YAML.",
+    ),
+    out: Path = typer.Option(
+        Path("results/report.html"),
+        "--out",
+        help="Output static HTML report path.",
+    ),
+) -> None:
+    """Generate a static self-contained HTML report from evaluation results."""
+    if not results.exists():
+        typer.echo(f"Results file not found: {results}", err=True)
+        raise typer.Exit(code=1)
+    written = generate_report(results, labels, out)
+    typer.echo(f"Wrote static HTML report to {written}")
