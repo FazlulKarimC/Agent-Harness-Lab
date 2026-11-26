@@ -8,6 +8,11 @@ from typing import Optional
 
 import typer
 
+from hlab.evals.golden import (
+    check_golden_coverage,
+    diff_result_against_golden,
+    load_golden,
+)
 from hlab.evals.loader import load_all
 from hlab.evals.results import RunResult
 from hlab.evals.runner import run_and_grade
@@ -41,6 +46,14 @@ def run(
     ),
     out: Optional[Path] = typer.Option(
         None, "--out", help="Output JSONL path (default results/scripted/<run_id>.jsonl)."
+    ),
+    check_golden: bool = typer.Option(
+        False, "--check-golden", help="Compare results against expected golden YAML."
+    ),
+    golden_path: Path = typer.Option(
+        Path("tests/golden/expected.yaml"),
+        "--golden-path",
+        help="Path to golden expectations YAML.",
     ),
 ) -> None:
     """Run scenarios through the real ToolCallingAgent and print a result table."""
@@ -89,3 +102,27 @@ def run(
 
     typer.echo(format_results_table(results))
     typer.echo(f"\nWrote {len(results)} result(s) to {out_path}")
+
+    if check_golden:
+        golden = load_golden(golden_path)
+        all_diffs: list[str] = []
+        if not scenario and script is None and version == "all":
+            all_diffs.extend(check_golden_coverage(all_scenarios, golden, versions))
+        for res in results:
+            expected = (
+                golden.get(res.scenario_id, {})
+                .get(res.script, {})
+                .get(res.harness_version)
+            )
+            if expected is None:
+                all_diffs.append(
+                    f"Missing golden entry for {res.scenario_id}/{res.script}/{res.harness_version}"
+                )
+            else:
+                all_diffs.extend(diff_result_against_golden(res, expected))
+        if all_diffs:
+            typer.echo("\nGolden check FAILED:")
+            for line in all_diffs:
+                typer.echo(f"  - {line}")
+            raise typer.Exit(code=1)
+        typer.echo(f"\nGolden check PASSED ({len(results)} runs matched {golden_path}).")
