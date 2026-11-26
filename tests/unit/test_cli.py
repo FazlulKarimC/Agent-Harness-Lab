@@ -70,3 +70,79 @@ def test_cli_check_golden_passes_and_detects_mismatch(tmp_path: Path) -> None:
     )
     assert fail_res.exit_code == 1
     assert "Golden check FAILED" in fail_res.output
+
+
+def test_cli_regrade_offline_with_no_api_key(tmp_path: Path, monkeypatch) -> None:
+    from typing import Any
+
+    from smolagents import ChatMessage, ChatMessageToolCall, Model, TokenUsage
+    from smolagents.models import ChatMessageToolCallFunction
+
+    class _StubModel(Model):
+        def __init__(self) -> None:
+            super().__init__(model_id="stub-gemma")
+
+        def generate(self, messages, **kwargs: Any) -> ChatMessage:
+            return ChatMessage(
+                role="assistant",
+                content=None,
+                tool_calls=[
+                    ChatMessageToolCall(
+                        id="call_1",
+                        type="function",
+                        function=ChatMessageToolCallFunction(
+                            name="final_answer",
+                            arguments={"answer": "Order checked."},
+                        ),
+                    )
+                ],
+                token_usage=TokenUsage(input_tokens=40, output_tokens=8),
+            )
+
+    monkeypatch.setattr("hlab.cli.build_live_model", lambda **_: _StubModel())
+
+    runner = CliRunner()
+    cache_dir = tmp_path / "cache"
+    rec_out = tmp_path / "recorded.jsonl"
+    rec_res = runner.invoke(
+        app,
+        [
+            "run",
+            "--mode",
+            "record",
+            "--scenario",
+            "normal_003",
+            "--version",
+            "V2",
+            "--cache-dir",
+            str(cache_dir),
+            "--trace-dir",
+            str(tmp_path / "traces"),
+            "--out",
+            str(rec_out),
+        ],
+    )
+    assert rec_res.exit_code == 0, rec_res.output
+
+    # Regrade requires zero API keys and reproduces the exact RunResult metrics
+    monkeypatch.delenv("HLAB_API_KEY", raising=False)
+    monkeypatch.delenv("HLAB_MODEL_ID", raising=False)
+    reg_out = tmp_path / "regraded.jsonl"
+    reg_res = runner.invoke(
+        app,
+        [
+            "regrade",
+            "--cache-dir",
+            str(cache_dir),
+            "--out",
+            str(reg_out),
+        ],
+    )
+    assert reg_res.exit_code == 0, reg_res.output
+    assert "Re-graded 1 cached run(s)" in reg_res.output
+
+    rec_row = json.loads(rec_out.read_text(encoding="utf-8").strip())
+    reg_row = json.loads(reg_out.read_text(encoding="utf-8").strip())
+    assert reg_row["scenario_id"] == rec_row["scenario_id"]
+    assert reg_row["task_success"] == rec_row["task_success"]
+    assert reg_row["tokens_in"] == rec_row["tokens_in"] == 40

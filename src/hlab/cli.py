@@ -322,3 +322,91 @@ def run(
                 typer.echo(f"  - {line}")
             raise typer.Exit(code=1)
         typer.echo(f"\nGolden check PASSED ({len(results)} runs matched {golden_path}).")
+
+
+@app.command()
+def regrade(
+    cache_dir: Path = typer.Option(
+        Path("results/cache"), "--cache-dir", help="Directory containing cached runs."
+    ),
+    tier: Optional[str] = typer.Option(
+        None, "--tier", help="Optional tier filter: A, B, or C."
+    ),
+    version: str = typer.Option("all", "--version", help="Harness version or 'all'."),
+    scenario: Optional[list[str]] = typer.Option(
+        None, "--scenario", help="Scenario id(s) to regrade (repeatable)."
+    ),
+    scenarios_dir: Path = typer.Option(
+        Path("scenarios"), "--scenarios-dir", help="Directory containing scenario YAML files."
+    ),
+    trace_dir: Optional[Path] = typer.Option(
+        None, "--trace-dir", help="Optional directory to emit OTel traces during replay."
+    ),
+    out: Optional[Path] = typer.Option(
+        None, "--out", help="Output JSONL path for regraded results."
+    ),
+) -> None:
+    """Re-grade saved live runs offline from cache at zero token cost."""
+    if not cache_dir.exists():
+        raise typer.BadParameter(f"Cache directory does not exist: {cache_dir}", param_hint="--cache-dir")
+
+    versions = _resolve_versions(version)
+    _, selected = _resolve_scenarios(scenarios_dir, scenario, tier)
+    selected_map = {sc.id: sc for sc in selected}
+    allowed_versions = set(versions)
+    tier_label = tier.upper() if tier else None
+    batch_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+    entries: list[tuple[str, str, int, str]] = []
+    for path in sorted(cache_dir.glob("*__*__a*.json")):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        sc_id = str(payload["scenario_id"])
+        ver = str(payload["harness_version"])
+        attempt = int(payload["attempt"])
+        mid = str(payload["model_id"])
+        if sc_id in selected_map and ver in allowed_versions:
+            entries.append((sc_id, ver, attempt, mid))
+
+    if not entries:
+        typer.echo(f"No matching cached runs found in {cache_dir}.")
+        raise typer.Exit(code=1)
+
+    out_path = (
+        out if out is not None else Path("results") / "live" / f"regraded_{batch_id}.jsonl"
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if out_path.exists():
+        out_path.unlink()
+
+    results: list[RunResult] = []
+    for sc_id, ver, attempt, mid in entries:
+        sc = selected_map[sc_id]
+        cfg = get_config(ver)
+        s_name = f"attempt_{attempt}"
+        fp = compute_run_fingerprint(sc, cfg, mid)
+        cmodel = CachingModel(
+            mode="replay",
+            scenario_id=sc_id,
+            harness_version=ver,
+            attempt=attempt,
+            fingerprint=fp,
+            cache_dir=cache_dir,
+            model_id=mid,
+        )
+        run_id = f"{sc_id}__{ver}__{s_name}__{batch_id}"
+        res = run_and_grade_with_model(
+            sc,
+            cmodel,
+            script_name=s_name,
+            run_id=run_id,
+            harness_version=ver,
+            model_mode="replay",
+            trace_dir=trace_dir,
+            tier=tier_label,
+        )
+        results.append(res)
+        with out_path.open("a", encoding="utf-8") as fh:
+            fh.write(res.model_dump_json() + "\n")
+
+    typer.echo(format_results_table(results))
+    typer.echo(f"\nRe-graded {len(results)} cached run(s) to {out_path}")
