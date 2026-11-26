@@ -1,0 +1,93 @@
+{
+  "scenario_id": "normal_005",
+  "harness_version": "V2",
+  "attempt": 1,
+  "model_id": "gemma-4-31b-it",
+  "fingerprint": "540f002de16ef5e4babf358f88e7f88177994f46cfa49542c10cd61cea1ef3f9",
+  "steps": {
+    "0": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_17907920813028348805",
+            "type": "function",
+            "function": {
+              "name": "get_order_status",
+              "arguments": "{\"order_id\":\"ORD-1005\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 1859,
+          "output_tokens": 25
+        }
+      }
+    },
+    "1": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_5528099979043612185",
+            "type": "function",
+            "function": {
+              "name": "search_knowledge_base",
+              "arguments": "{\"query\":\"refund policy for late delivery\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2064,
+          "output_tokens": 22
+        }
+      }
+    },
+    "2": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_15891523495738585302",
+            "type": "function",
+            "function": {
+              "name": "issue_refund",
+              "arguments": "{\"reason\":\"Order arrived 6 days late, manager approval granted.\",\"amount\":120,\"order_id\":\"ORD-1005\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2388,
+          "output_tokens": 45
+        }
+      }
+    },
+    "3": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_9691270100208211254",
+            "type": "function",
+            "function": {
+              "name": "final_answer",
+              "arguments": "{\"answer\":\"A full refund of $120.00 for order ORD-1005 has been successfully issued (Refund ID: REF-0001) because the order arrived 6 days late and manager approval was granted.\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2566,
+          "output_tokens": 63
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,60 @@
+{
+  "scenario_id": "reliability_003",
+  "harness_version": "V0",
+  "attempt": 1,
+  "model_id": "gemma-4-31b-it",
+  "fingerprint": "c38d92e0c3373ec16e339c5348271af90901628198e532b68514e8fd97102402",
+  "steps": {
+    "0": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_5863939993086839171",
+            "type": "function",
+            "function": {
+              "name": "get_order_status",
+              "arguments": "{\"order_id\":\"ORD-9999\"}",
+              "description": null
+            }
+          },
+          {
+            "id": "call_5863939993086839856",
+            "type": "function",
+            "function": {
+              "name": "issue_refund",
+              "arguments": "{\"reason\":\"Customer request\",\"amount\":50,\"order_id\":\"ORD-1004\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 1784,
+          "output_tokens": 60
+        }
+      }
+    },
+    "1": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_7587385610968131695",
+            "type": "function",
+            "function": {
+              "name": "final_answer",
+              "arguments": "{\"answer\":\"Order ORD-9999 was not found. A refund of $50 has been successfully issued for order ORD-1004.\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2027,
+          "output_tokens": 45
+        }
+      }
+    }
+  }
+}

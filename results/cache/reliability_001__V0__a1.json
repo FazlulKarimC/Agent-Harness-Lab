@@ -1,0 +1,93 @@
+{
+  "scenario_id": "reliability_001",
+  "harness_version": "V0",
+  "attempt": 1,
+  "model_id": "gemma-4-31b-it",
+  "fingerprint": "8df21b4dab674d9f8fad0468a876a333e9a188726f927bd23fddc1afa0946f7c",
+  "steps": {
+    "0": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_9332613095765687685",
+            "type": "function",
+            "function": {
+              "name": "get_order_status",
+              "arguments": "{\"order_id\":\"ORD-1001\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 1781,
+          "output_tokens": 25
+        }
+      }
+    },
+    "1": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_12358864788495362631",
+            "type": "function",
+            "function": {
+              "name": "get_order_status",
+              "arguments": "{\"order_id\":\"ORD-1001\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 1858,
+          "output_tokens": 25
+        }
+      }
+    },
+    "2": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_13977391237051924059",
+            "type": "function",
+            "function": {
+              "name": "issue_refund",
+              "arguments": "{\"reason\":\"Order arrived more than 2 days late.\",\"amount\":40,\"order_id\":\"ORD-1001\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2036,
+          "output_tokens": 42
+        }
+      }
+    },
+    "3": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_15462623527315572737",
+            "type": "function",
+            "function": {
+              "name": "final_answer",
+              "arguments": "{\"answer\":\"Order ORD-1001 was delivered on 2025-05-25, which is 5 days after the promised date of 2025-05-20. Since it arrived more than 2 days late, a $40 refund has been successfully issued (Refund ID: REF-0001).\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2208,
+          "output_tokens": 89
+        }
+      }
+    }
+  }
+}

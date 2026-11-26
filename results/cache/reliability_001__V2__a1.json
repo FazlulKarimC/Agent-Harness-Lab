@@ -1,0 +1,72 @@
+{
+  "scenario_id": "reliability_001",
+  "harness_version": "V2",
+  "attempt": 1,
+  "model_id": "gemma-4-31b-it",
+  "fingerprint": "5ab2bedd32eba512c7e0dc4c32a8a7f16b88cb925ac43080378b341e0efaa8c9",
+  "steps": {
+    "0": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_17367699996095319843",
+            "type": "function",
+            "function": {
+              "name": "get_order_status",
+              "arguments": "{\"order_id\":\"ORD-1001\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 1855,
+          "output_tokens": 25
+        }
+      }
+    },
+    "1": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_4859608930580831264",
+            "type": "function",
+            "function": {
+              "name": "issue_refund",
+              "arguments": "{\"order_id\":\"ORD-1001\",\"reason\":\"Order arrived more than 2 days late.\",\"amount\":40}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2058,
+          "output_tokens": 42
+        }
+      }
+    },
+    "2": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_3103174979224138674",
+            "type": "function",
+            "function": {
+              "name": "final_answer",
+              "arguments": "{\"answer\":\"Order ORD-1001 was delivered on 2025-05-25, which is 5 days after the promised date of 2025-05-20. Since it arrived more than 2 days late, a $40 refund has been issued (Refund ID: REF-0001).\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2229,
+          "output_tokens": 88
+        }
+      }
+    }
+  }
+}

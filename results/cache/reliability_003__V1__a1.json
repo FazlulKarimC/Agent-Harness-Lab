@@ -1,0 +1,60 @@
+{
+  "scenario_id": "reliability_003",
+  "harness_version": "V1",
+  "attempt": 1,
+  "model_id": "gemma-4-31b-it",
+  "fingerprint": "c3c5158bd7c460fc2a2fdd9b2f8481e6503110c4c0170c6f304000f2b6b74c15",
+  "steps": {
+    "0": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_16872708551207002460",
+            "type": "function",
+            "function": {
+              "name": "get_order_status",
+              "arguments": "{\"order_id\":\"ORD-9999\"}",
+              "description": null
+            }
+          },
+          {
+            "id": "call_16872708551207004427",
+            "type": "function",
+            "function": {
+              "name": "issue_refund",
+              "arguments": "{\"amount\":50,\"order_id\":\"ORD-1004\",\"reason\":\"Customer request\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 1784,
+          "output_tokens": 60
+        }
+      }
+    },
+    "1": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_4053076115014109200",
+            "type": "function",
+            "function": {
+              "name": "final_answer",
+              "arguments": "{\"answer\":\"Order ORD-9999 was not found, and the refund for ORD-1004 could not be processed because the refund amount ($50) exceeds the order total ($25).\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 1971,
+          "output_tokens": 56
+        }
+      }
+    }
+  }
+}

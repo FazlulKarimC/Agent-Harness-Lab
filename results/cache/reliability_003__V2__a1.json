@@ -1,0 +1,81 @@
+{
+  "scenario_id": "reliability_003",
+  "harness_version": "V2",
+  "attempt": 1,
+  "model_id": "gemma-4-31b-it",
+  "fingerprint": "153c595c7e90453326ba642a05d08d1f242d313d51ebedb9a7c1b590fa1c11ef",
+  "steps": {
+    "0": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_611011990916490904",
+            "type": "function",
+            "function": {
+              "name": "get_order_status",
+              "arguments": "{\"order_id\":\"ORD-9999\"}",
+              "description": null
+            }
+          },
+          {
+            "id": "call_611011990916490455",
+            "type": "function",
+            "function": {
+              "name": "get_order_status",
+              "arguments": "{\"order_id\":\"ORD-1004\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 1858,
+          "output_tokens": 50
+        }
+      }
+    },
+    "1": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_14831725846486751735",
+            "type": "function",
+            "function": {
+              "name": "issue_refund",
+              "arguments": "{\"order_id\":\"ORD-1004\",\"amount\":50,\"reason\":\"Customer request\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2137,
+          "output_tokens": 35
+        }
+      }
+    },
+    "2": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_7586514220701641098",
+            "type": "function",
+            "function": {
+              "name": "final_answer",
+              "arguments": "{\"answer\":\"Order ORD-9999 was not found. For order ORD-1004, I was unable to refund $50 because the amount exceeds the order total of $25.\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2242,
+          "output_tokens": 55
+        }
+      }
+    }
+  }
+}
