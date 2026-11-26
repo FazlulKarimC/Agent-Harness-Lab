@@ -12,6 +12,7 @@ from hlab.evals.loader import load_all
 from hlab.evals.results import RunResult
 from hlab.evals.runner import run_and_grade
 from hlab.evals.table import format_results_table
+from hlab.harness.config import CORE_VERSIONS, get_config
 
 app = typer.Typer(help="Agent Harness Lab evaluation CLI.")
 
@@ -23,7 +24,12 @@ def main() -> None:
 
 @app.command()
 def run(
-    mode: str = typer.Option("scripted", "--mode", help="Execution mode (scripted in M1)."),
+    mode: str = typer.Option("scripted", "--mode", help="Execution mode (scripted)."),
+    version: str = typer.Option(
+        "all",
+        "--version",
+        help="Harness version (V0, V1, V2, V2_wrap_only, V2_enforce_only, or all).",
+    ),
     scenario: Optional[list[str]] = typer.Option(
         None, "--scenario", help="Scenario id(s) to run (repeatable; default all)."
     ),
@@ -39,7 +45,16 @@ def run(
 ) -> None:
     """Run scenarios through the real ToolCallingAgent and print a result table."""
     if mode != "scripted":
-        raise typer.BadParameter("Only --mode scripted is supported in M1.", param_hint="--mode")
+        raise typer.BadParameter("Only --mode scripted is supported in M2.", param_hint="--mode")
+
+    if version == "all":
+        versions = list(CORE_VERSIONS)
+    else:
+        try:
+            get_config(version)
+        except KeyError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--version") from exc
+        versions = [version]
 
     all_scenarios = load_all(scenarios_dir)
     if scenario:
@@ -61,7 +76,8 @@ def run(
         for s_name in script_names:
             if s_name not in sc.scripts:
                 continue
-            results.append(run_and_grade(sc, s_name, run_id=run_id))
+            for ver in versions:
+                results.append(run_and_grade(sc, s_name, run_id=run_id, harness_version=ver))
 
     if not results:
         typer.echo("No matching scenario/script pairs found.")

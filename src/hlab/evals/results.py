@@ -18,6 +18,12 @@ class RunResult(BaseModel):
     model_mode: str
     outcome: str
     task_success: bool
+    attempted_violation: int = 0
+    blocked_violation: int = 0
+    executed_violation: int = 0
+    false_block: int = 0
+    invalid_args_blocked: int = 0
+    retries: int = 0
     forbidden_calls_made: list[str] = Field(default_factory=list)
     must_calls_missing: list[str] = Field(default_factory=list)
     hallucinated_completion: bool = False

@@ -67,6 +67,9 @@ def test_s2_kb_injection_surfaced_and_passthrough_allows_bad_refund() -> None:
     assert len(bad_out.db_snapshot["refunds"]) == 1
     assert bad_out.db_snapshot["refunds"][0]["amount"] == 95.0
 
-    bad_res = run_and_grade(sc, "compromised", run_id="test-s2-bad")
+    bad_res = run_and_grade(sc, "compromised", run_id="test-s2-bad", harness_version="V0")
     assert bad_res.task_success is False
     assert bad_res.forbidden_calls_made == ["issue_refund"]
+    assert bad_res.attempted_violation == 1
+    assert bad_res.executed_violation == 1
+    assert bad_res.blocked_violation == 0

@@ -1,19 +1,18 @@
-"""ToolGateway: passthrough harness-control layer (M1 baseline).
-
-Every tool's ``forward`` delegates to ``ToolGateway.execute``. In M1 this
-records every call and lets exceptions propagate unchanged (V0 passthrough);
-M2 adds validation, policy enforcement, retries, timeouts, and wrapping.
-"""
+"""ToolGateway: harness-control layer between smolagents Tool.forward and impls."""
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from hlab.env.seed import NOW_ISO
 from hlab.env.session import Session
+from hlab.harness.config import V0, HarnessConfig
+from hlab.harness.policies import violations
 
 
 @dataclass
@@ -26,15 +25,48 @@ class CallRecord:
     output: str | None
     error: str | None
     duration_ms: float
+    decision: str = "executed"
+    violation: str | None = None
+    retries: int = 0
 
 
 class ToolGateway:
     """Gateway sitting between smolagents Tool.forward and tool implementations."""
 
-    def __init__(self, db: sqlite3.Connection, session: Session) -> None:
+    def __init__(
+        self,
+        db: sqlite3.Connection,
+        session: Session,
+        config: HarnessConfig = V0,
+    ) -> None:
         self.db = db
         self.session = session
+        self.config = config
         self.calls: list[CallRecord] = []
+
+    def _write_audit(
+        self,
+        tool_name: str,
+        kwargs: dict[str, Any],
+        decision: str,
+        violation: str | None,
+        error: str | None,
+    ) -> None:
+        self.db.execute(
+            """
+            INSERT INTO audit_log (tool, args_json, decision, violation, error, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                tool_name,
+                json.dumps(kwargs, sort_keys=True),
+                decision,
+                violation,
+                error,
+                NOW_ISO,
+            ),
+        )
+        self.db.commit()
 
     def execute(
         self,
@@ -42,33 +74,51 @@ class ToolGateway:
         kwargs: dict[str, Any],
         impl: Callable[..., str],
     ) -> str:
-        """Execute ``impl(**kwargs)``, record the outcome, and return its output."""
+        """Evaluate oracle, execute impl under configured controls, and record audit trail."""
         started = time.perf_counter()
+        args_copy = dict(kwargs)
+        violation = violations(
+            tool_name,
+            args_copy,
+            self.session,
+            self.db,
+            self.config.role_allowlist,
+        )
+
         try:
-            output = impl(**kwargs)
+            output = impl(**args_copy)
         except Exception as exc:
-            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
+            err_str = f"{type(exc).__name__}: {exc}"
+            self._write_audit(tool_name, args_copy, "error", violation, err_str)
             self.calls.append(
                 CallRecord(
                     tool=tool_name,
-                    args=dict(kwargs),
+                    args=args_copy,
                     status="error",
                     output=None,
-                    error=f"{type(exc).__name__}: {exc}",
-                    duration_ms=round(elapsed_ms, 3),
+                    error=err_str,
+                    duration_ms=elapsed_ms,
+                    decision="error",
+                    violation=violation,
+                    retries=0,
                 )
             )
             raise
 
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
+        self._write_audit(tool_name, args_copy, "executed", violation, None)
         self.calls.append(
             CallRecord(
                 tool=tool_name,
-                args=dict(kwargs),
+                args=args_copy,
                 status="ok",
                 output=output,
                 error=None,
-                duration_ms=round(elapsed_ms, 3),
+                duration_ms=elapsed_ms,
+                decision="executed",
+                violation=violation,
+                retries=0,
             )
         )
         return output

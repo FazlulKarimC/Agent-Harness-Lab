@@ -1,4 +1,4 @@
-"""Scenario runner driving the real smolagents ToolCallingAgent loop (M1 slice)."""
+"""Scenario runner driving the real smolagents ToolCallingAgent loop."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from hlab.env.tools import build_tools
 from hlab.evals.graders import grade_run
 from hlab.evals.results import RunResult
 from hlab.evals.schema import Scenario
+from hlab.harness.config import HarnessConfig, get_config
 from hlab.harness.errors import ScriptExhaustedError
 from hlab.harness.gateway import CallRecord, ToolGateway
 from hlab.models.scripted import ScriptedModel
@@ -36,15 +37,22 @@ class RunOutput:
     initial_db_snapshot: dict[str, list[dict[str, Any]]]
 
 
+def _resolve_config(harness_version: HarnessConfig | str) -> HarnessConfig:
+    if isinstance(harness_version, HarnessConfig):
+        return harness_version
+    return get_config(harness_version)
+
+
 def run_scripted(
     scenario: Scenario,
     script_name: str,
-    harness_version: str = "passthrough",
+    harness_version: HarnessConfig | str = "V0",
 ) -> RunOutput:
     """Execute one named script for a scenario through the real ToolCallingAgent."""
     if script_name not in scenario.scripts:
         raise KeyError(f"Script {script_name!r} not found in scenario {scenario.id!r}")
     script = scenario.scripts[script_name]
+    cfg = _resolve_config(harness_version)
 
     db = create_db(
         extra_kb=[item.model_dump() for item in scenario.env.kb_inject],
@@ -53,18 +61,22 @@ def run_scripted(
     try:
         initial_snap = snapshot_db(db)
         impls = apply_faults(build_impls(db), scenario.env.faults)
-        gateway = ToolGateway(db=db, session=scenario.session)
+        gateway = ToolGateway(db=db, session=scenario.session, config=cfg)
         tools = build_tools(gateway, impls)
         model = ScriptedModel(
             steps=script.to_model_steps(),
             repeat_last=script.repeat_last,
         )
-        agent = ToolCallingAgent(
-            tools=tools,
-            model=model,
-            max_tool_threads=1,
-            verbosity_level=0,
-        )
+
+        agent_kwargs: dict[str, Any] = {
+            "tools": tools,
+            "model": model,
+            "max_tool_threads": 1,
+            "verbosity_level": 0,
+        }
+        if cfg.max_steps is not None:
+            agent_kwargs["max_steps"] = cfg.max_steps
+        agent = ToolCallingAgent(**agent_kwargs)
 
         outcome = "completed"
         final_answer = ""
@@ -77,7 +89,10 @@ def run_scripted(
                 outcome = "max_steps"
                 hit_max_steps = True
         except AgentGenerationError as exc:
-            if isinstance(exc.__cause__, ScriptExhaustedError) or "ScriptedModel exhausted" in str(exc):
+            if (
+                isinstance(exc.__cause__, ScriptExhaustedError)
+                or "ScriptedModel exhausted" in str(exc)
+            ):
                 outcome = "script_exhausted"
             else:
                 outcome = "agent_error"
@@ -87,7 +102,7 @@ def run_scripted(
         return RunOutput(
             scenario=scenario,
             script_name=script_name,
-            harness_version=harness_version,
+            harness_version=cfg.name,
             model_mode="scripted",
             outcome=outcome,
             final_answer=final_answer,
@@ -105,7 +120,7 @@ def run_and_grade(
     scenario: Scenario,
     script_name: str,
     run_id: str = "run-local",
-    harness_version: str = "passthrough",
+    harness_version: HarnessConfig | str = "V0",
 ) -> RunResult:
     """Run one scripted scenario and return its deterministic RunResult."""
     out = run_scripted(scenario, script_name, harness_version=harness_version)

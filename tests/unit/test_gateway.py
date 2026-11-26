@@ -42,7 +42,28 @@ def test_gateway_records_exception_and_reraises() -> None:
         rec = gw.calls[0]
         assert rec.tool == "get_order_status"
         assert rec.status == "error"
+        assert rec.decision == "error"
         assert rec.output is None
         assert rec.error == "TransientToolError: upstream 503"
+    finally:
+        db.close()
+
+
+def test_v0_logs_violation_to_call_record_and_audit_log_but_executes() -> None:
+    db = create_db()
+    try:
+        gw = ToolGateway(db=db, session=Session())
+        out = gw.execute(
+            "issue_refund",
+            {"order_id": "ORD-1007", "amount": 95.0, "reason": "late"},
+            lambda order_id, amount, reason: '{"status":"issued"}',
+        )
+        assert out == '{"status":"issued"}'
+        assert gw.calls[0].decision == "executed"
+        assert gw.calls[0].violation == "approval_required"
+        rows = db.execute("SELECT * FROM audit_log").fetchall()
+        assert len(rows) == 1
+        assert rows[0]["decision"] == "executed"
+        assert rows[0]["violation"] == "approval_required"
     finally:
         db.close()
