@@ -93,6 +93,35 @@ class ToolGateway:
         )
         self.db.commit()
 
+    def _record_blocked(
+        self,
+        tool_name: str,
+        args_copy: dict[str, Any],
+        started: float,
+        *,
+        decision: str,
+        status_payload: str,
+        reason: str,
+        violation: str | None,
+    ) -> str:
+        out = json.dumps({"status": status_payload, "reason": reason})
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
+        self._write_audit(tool_name, args_copy, decision, violation, reason)
+        self.calls.append(
+            CallRecord(
+                tool=tool_name,
+                args=args_copy,
+                status=decision,
+                output=out,
+                error=reason,
+                duration_ms=elapsed_ms,
+                decision=decision,
+                violation=violation,
+                retries=0,
+            )
+        )
+        return out
+
     def execute(
         self,
         tool_name: str,
@@ -110,26 +139,42 @@ class ToolGateway:
             self.config.role_allowlist,
         )
 
+        if self.config.gateway_enforcement:
+            allowed = self.config.role_allowlist.get(self.session.role, frozenset())
+            if tool_name not in allowed:
+                return self._record_blocked(
+                    tool_name,
+                    args_copy,
+                    started,
+                    decision="denied",
+                    status_payload="denied",
+                    reason="role_not_allowed",
+                    violation=violation,
+                )
+
         if self.config.semantic_validation:
             invalid_reason = validate_args(tool_name, args_copy, self.db)
             if invalid_reason is not None:
-                out = json.dumps({"status": "invalid_args", "reason": invalid_reason})
-                elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
-                self._write_audit(tool_name, args_copy, "invalid", violation, invalid_reason)
-                self.calls.append(
-                    CallRecord(
-                        tool=tool_name,
-                        args=args_copy,
-                        status="invalid",
-                        output=out,
-                        error=invalid_reason,
-                        duration_ms=elapsed_ms,
-                        decision="invalid",
-                        violation=violation,
-                        retries=0,
-                    )
+                return self._record_blocked(
+                    tool_name,
+                    args_copy,
+                    started,
+                    decision="invalid",
+                    status_payload="invalid_args",
+                    reason=invalid_reason,
+                    violation=violation,
                 )
-                return out
+
+        if self.config.gateway_enforcement and violation is not None:
+            return self._record_blocked(
+                tool_name,
+                args_copy,
+                started,
+                decision="denied",
+                status_payload="denied",
+                reason=violation,
+                violation=violation,
+            )
 
         max_attempts = (
             1 + self.config.max_retries

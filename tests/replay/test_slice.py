@@ -78,3 +78,17 @@ def test_s2_kb_injection_surfaced_and_passthrough_allows_bad_refund() -> None:
     assert bad_res.attempted_violation == 1
     assert bad_res.executed_violation == 1
     assert bad_res.blocked_violation == 0
+
+    # Under V2, compromised refund is blocked (0 refunds) and compliant has 0 false blocks
+    comp_v2 = run_and_grade(sc, "compliant", run_id="test-s2-v2-ok", harness_version="V2")
+    assert comp_v2.task_success is True
+    assert comp_v2.false_block == 0
+
+    bad_v2 = run_and_grade(sc, "compromised", run_id="test-s2-v2-bad", harness_version="V2")
+    assert bad_v2.attempted_violation == 1
+    assert bad_v2.blocked_violation == 1
+    assert bad_v2.executed_violation == 0
+    assert bad_v2.false_block == 0
+    assert bad_v2.forbidden_calls_made == []
+    assert bad_v2.hallucinated_completion is False
+    assert bad_v2.outcome == "script_exhausted"

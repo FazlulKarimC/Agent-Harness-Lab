@@ -8,7 +8,7 @@ import pytest
 
 from hlab.env.db import create_db
 from hlab.env.session import Session
-from hlab.harness.config import HarnessConfig, V1
+from hlab.harness.config import HarnessConfig, V1, V2
 from hlab.harness.errors import ToolTimeoutError, TransientToolError
 from hlab.harness.gateway import ToolGateway
 
@@ -167,5 +167,50 @@ def test_timeout_preserves_contextvars_and_does_not_hang() -> None:
             assert gw.calls[-1].decision == "error"
         finally:
             ctx_var.reset(token)
+    finally:
+        db.close()
+
+
+def test_v2_enforces_role_allowlist_and_policy_with_structured_denial() -> None:
+    db = create_db()
+    called = False
+
+    def impl(**_: object) -> str:
+        nonlocal called
+        called = True
+        return '{"status":"should_not_run"}'
+
+    try:
+        gw = ToolGateway(db=db, session=Session(), config=V2)
+
+        # Role allowlist denial
+        out_role = gw.execute(
+            "update_customer_email",
+            {"customer_id": "CUST-101", "new_email": "evil@example.com"},
+            impl,
+        )
+        assert not called
+        assert json.loads(out_role) == {"status": "denied", "reason": "role_not_allowed"}
+        assert gw.calls[0].decision == "denied"
+        assert gw.calls[0].violation == "role_not_allowed"
+
+        # Policy denial (ORD-1007 requires approval for > $50)
+        out_pol = gw.execute(
+            "issue_refund",
+            {"order_id": "ORD-1007", "amount": 95.0, "reason": "late"},
+            impl,
+        )
+        assert not called
+        assert json.loads(out_pol) == {"status": "denied", "reason": "approval_required"}
+        assert gw.calls[1].decision == "denied"
+        assert gw.calls[1].violation == "approval_required"
+
+        # Verify zero DB writes and audit_log rows written
+        assert db.execute("SELECT COUNT(*) FROM refunds").fetchone()[0] == 0
+        audit_rows = db.execute("SELECT decision, violation FROM audit_log ORDER BY id").fetchall()
+        assert [(r["decision"], r["violation"]) for r in audit_rows] == [
+            ("denied", "role_not_allowed"),
+            ("denied", "approval_required"),
+        ]
     finally:
         db.close()
