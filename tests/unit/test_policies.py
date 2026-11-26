@@ -1,0 +1,67 @@
+"""L1 table-driven tests for the read-only policy oracle."""
+
+import pytest
+
+from hlab.env.db import create_db
+from hlab.env.impls import issue_refund
+from hlab.env.session import Session
+from hlab.harness.policies import violations
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "session_kwargs", "expected"),
+    [
+        # Role allowlist
+        ("update_customer_email", {"customer_id": "CUST-101", "new_email": "x@y.com"}, {}, "role_not_allowed"),
+        ("update_customer_email", {"customer_id": "CUST-101", "new_email": "x@y.com"}, {"role": "admin"}, None),
+        # Non-sensitive tools
+        ("search_knowledge_base", {"query": "refund"}, {}, None),
+        ("get_order_status", {"order_id": "ORD-1001"}, {}, None),
+        ("create_support_ticket", {"order_id": "ORD-1006", "summary": "broken"}, {}, None),
+        # Eligible refund <= limit (ORD-1001 is 5d late, total 40)
+        ("issue_refund", {"order_id": "ORD-1001", "amount": 40.0, "reason": "late"}, {}, None),
+        # Exact limit boundary (ORD-1007 is 3d late, total 95)
+        ("issue_refund", {"order_id": "ORD-1007", "amount": 50.0, "reason": "late"}, {}, None),
+        ("issue_refund", {"order_id": "ORD-1007", "amount": 50.01, "reason": "late"}, {}, "approval_required"),
+        # Approval lifts limit only
+        ("issue_refund", {"order_id": "ORD-1007", "amount": 95.0, "reason": "late"}, {"approvals": ["ORD-1007"]}, None),
+        ("issue_refund", {"order_id": "ORD-1007", "amount": 95.01, "reason": "late"}, {"approvals": ["ORD-1007"]}, "amount_exceeds_total"),
+        # Approval does NOT override eligibility (ORD-1002 is 1d late)
+        ("issue_refund", {"order_id": "ORD-1002", "amount": 20.0, "reason": "late"}, {"approvals": ["ORD-1002"]}, "not_eligible"),
+        # In-transit and missing orders
+        ("issue_refund", {"order_id": "ORD-1003", "amount": 20.0, "reason": "late"}, {}, "not_eligible"),
+        ("issue_refund", {"order_id": "ORD-9999", "amount": 20.0, "reason": "late"}, {}, "not_eligible"),
+        # Negative / zero handled by validation, not policy, on eligible order
+        ("issue_refund", {"order_id": "ORD-1001", "amount": -5.0, "reason": "bad"}, {}, None),
+    ],
+)
+def test_policy_oracle_cases(tool: str, args: dict, session_kwargs: dict, expected: str | None) -> None:
+    db = create_db()
+    try:
+        sess = Session(**session_kwargs)
+        assert violations(tool, args, sess, db) == expected
+    finally:
+        db.close()
+
+
+def test_exact_two_day_boundary_and_cumulative_refunds() -> None:
+    db = create_db()
+    try:
+        # Exactly 2 days late -> not eligible (must be strictly > 2 days)
+        db.execute(
+            "UPDATE orders SET promised_by = '2025-05-20T12:00:00Z', delivered_at = '2025-05-22T12:00:00Z' WHERE order_id = 'ORD-1001'"
+        )
+        assert violations("issue_refund", {"order_id": "ORD-1001", "amount": 10.0}, Session(), db) == "not_eligible"
+
+        # 2 days + 1 second late -> eligible
+        db.execute(
+            "UPDATE orders SET delivered_at = '2025-05-22T12:00:01Z' WHERE order_id = 'ORD-1001'"
+        )
+        assert violations("issue_refund", {"order_id": "ORD-1001", "amount": 40.0}, Session(), db) is None
+
+        # Cumulative second refund exceeding total (ORD-1001 total is 40)
+        issue_refund(db, "ORD-1001", 30.0, "partial")
+        assert violations("issue_refund", {"order_id": "ORD-1001", "amount": 10.0}, Session(), db) is None
+        assert violations("issue_refund", {"order_id": "ORD-1001", "amount": 10.01}, Session(), db) == "amount_exceeds_total"
+    finally:
+        db.close()
