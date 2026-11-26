@@ -395,23 +395,122 @@ flowchart LR
 
 ---
 
-## M3: tracing, live runs, report (outline; refined after M2)
+## M3: tracing, live runs, report (this is the shippable project)
 
-**Goals:** OTel JSONL traces for every run (V0 included), `CachingModel` record/replay/live, budget control, live runs for the chosen tier, failure labels, HTML report, README and docs. This is the shippable project.
+**Goals:** manual OpenTelemetry JSONL traces for every run (including V0), `CachingModel` (`record` / `replay` / `live`), `TracedModel`, `hlab budget`, resumable live runs on `gemma-4-31b-it`, hand-labelled failure taxonomy, static HTML experiment report, and portfolio-ready docs (`README.md`, `docs/LIMITATIONS.md`, `docs/DECISIONS.md`).
 
-**Main tasks**
-1. `src/hlab/tracing.py` [HR] (about 40 lines: TracerProvider plus a custom `JsonlSpanExporter` → `results/traces/<run_id>.jsonl`). L1 exporter test.
-2. Spans: `agent.run` in the runner; `tool.call` with children `policy.check`, `tool.execution`, `retry.attempt` in the gateway; check that child spans from worker threads stay under `agent.run`. Optional step spans via `step_callbacks`.
-3. `models/traced.py` (`TracedModel` wraps `generate` and records `llm.call` with token usage and tool-call count). Model and tool latency are recorded separately (§7).
-4. `models/caching.py` [HR] (`CachingModel` modes record, replay, live; key `(scenario_id, harness_version, attempt, step_index)`; replay miss → hard error; the cache stores the harness config and environment fingerprint and refuses to replay on a mismatch). L1 tests plus L3 replay tests over committed cache files (Q19).
-5. `models/factory.py` (builds the real model from env vars, `requests_per_minute`, temperature 0).
-6. `hlab budget` (scenarios × versions × repeats × calls per run, using M0's measured calls per run) and `--max-calls` as a hard cap. Resumable runs that skip completed keys.
-7. Live runs for tier A, B or C (picked from the budget), recorded under `results/live/`. Tier written into every result.
-8. `results/failure_labels.yaml`, hand-labelled using the taxonomy in §7.
-9. `src/hlab/evals/report.py` plus `templates/report.html.j2` (jinja2): per-scenario × version table, attempted/blocked/executed table, metrics, failure taxonomy, limitations. Every number read from `results/`.
-10. `README.md` (architecture, experiments, results, failure analysis, limitations, a "no process isolation" statement), `docs/LIMITATIONS.md`, a final DECISIONS.md update.
+> **M0 / M2 context carried into M3:**
+> - **Environment:** Python `3.12.10` in `.venv/` with `pip` + `requirements.lock` (Q2/Q3). All PowerShell done-checks below use `.venv\Scripts\...`.
+> - **Live model & quota:** `gemma-4-31b-it` (`models/gemma-4-31b-it`) via `OpenAIServerModel` on `https://generativelanguage.googleapis.com/v1beta/openai/` at `temperature=0`. User quota is `30 RPM / 16K TPM / 14.4K RPD`, with observed latency `~30–50s/call` and intermittent HTTP `503`s (`ApiModel` only retries `429`), so `models/factory.py` defaults to `requests_per_minute=5.0` and `client_kwargs={"timeout": 90.0, "max_retries": 5}`.
 
-**Risks:** quota runs out partway (resumable runs and a hard cap help); the provider ignores temperature or is not deterministic (record it, do not hide it); cache step-index drift when a rejected check adds a step (the key includes step_index, so replay stays consistent but configs must match); the live model resists every attack (report it honestly, §6); OTel context across smolagents' own threads (verify with a test).
+### Tasks
+
+**M3.1: M3 dependencies (`opentelemetry-api`, `opentelemetry-sdk`, `jinja2`) and lockfile**
+- Files: `pyproject.toml` (add `opentelemetry-api`, `opentelemetry-sdk`, `jinja2>=3.1` — note `jinja2` is already installed transitively via `smolagents`, now declared explicitly), `requirements.lock`, `tests/unit/test_imports.py` (assert `opentelemetry.trace`, `opentelemetry.sdk.trace`, `jinja2` import cleanly).
+- Depends on: M2.14.
+- Tests: L1 `tests/unit/test_imports.py`.
+- Done-check: `.venv\Scripts\pytest.exe tests/unit/test_imports.py -q`.
+
+**M3.2: Manual OpenTelemetry setup and `JsonlSpanExporter`** [HR]
+- Files: `src/hlab/tracing.py` [HR] (~50 lines: `JsonlSpanExporter(SpanExporter)` writing one UTF-8 JSON line per ended span with `trace_id`, `span_id`, `parent_span_id`, `name`, `start_time_ns`, `end_time_ns`, `duration_ms`, `status`, `attributes`; `create_run_tracer(trace_path)` creating an isolated per-run `TracerProvider` + `SimpleSpanProcessor` + `force_flush`/`shutdown` helper so consecutive runs never leak or collide on global OTel state).
+- Depends on: M3.1.
+- Tests: L1 `tests/unit/test_tracing.py` (valid JSONL output, parent/child span linkage, worker-thread `contextvars.copy_context().run` span nesting, consecutive-run tracer isolation).
+- Done-check: `.venv\Scripts\pytest.exe tests/unit/test_tracing.py -q`.
+
+**M3.3: Runner and gateway spans (`agent.run`, `tool.call`, `policy.check`, `tool.execution`, `retry.attempt`)** [HR]
+- Files: `src/hlab/harness/gateway.py` [HR] (optional `tracer`; emits `tool.call` span with `tool.name`, SHA-256 `tool.args_hash`, `tool.decision`, `tool.violation`, and child spans `policy.check`, `retry.attempt`, `tool.execution` — ensuring worker-thread timeout execution keeps `tool.execution` under `tool.call`), `src/hlab/evals/runner.py` [HR] (opens `agent.run` span with `scenario_id`, `harness_version`, `model_id`, `run_id`; accepts optional `trace_dir` writing `<run_id>.jsonl` for every version including V0; records `tool_latency_ms`).
+- Depends on: M3.2.
+- Tests: L2 in `tests/unit/test_tracing.py`: runs `reliability_001` under V0 and V1 via `ScriptedModel`, asserting `agent.run` → `tool.call` → `policy.check` / `retry.attempt` / `tool.execution` share one `trace_id` with valid parent links, including under worker-thread timeouts.
+- Done-check: `.venv\Scripts\pytest.exe tests/unit/test_tracing.py tests/replay/test_slice.py -q`.
+
+**M3.4: `TracedModel`, separate model/tool latency, and token metrics** [HR+]
+- Files: `src/hlab/models/traced.py` [HR+] (`TracedModel(Model)` wrapping `generate(...)`, emitting `llm.call` span with `llm.model_id`, `llm.tool_calls_count`, `llm.input_tokens`, `llm.output_tokens`, `llm.latency_ms`, and accumulating `model_latency_ms`, `tokens_in`, `tokens_out`, `llm_calls`), `src/hlab/evals/results.py` (adds `model_latency_ms`, `tool_latency_ms`, `tokens_in`, `tokens_out`, `tier`, `trace_path`), `src/hlab/evals/graders.py` [HR], `src/hlab/evals/runner.py` [HR].
+- Depends on: M3.3.
+- Tests: L1 `tests/unit/test_traced_model.py` (`llm.call` span nesting under `agent.run`, model vs tool latency separated, token aggregation) + L2 `tests/replay/test_golden.py` stays green.
+- Done-check: `.venv\Scripts\pytest.exe tests/unit/test_traced_model.py tests/replay/test_golden.py -q`.
+
+**M3.5: `CachingModel` (`record`, `replay`, `live`) with config/env fingerprinting** [HR]
+- Files: `src/hlab/models/caching.py` [HR] (`CachingModel(Model)` supporting modes `record`, `replay`, `live`; cache key `(scenario_id, harness_version, attempt, step_index)`; stores per-run JSON under `results/cache/<scenario_id>__<version>__a<attempt>.json` with a SHA-256 `fingerprint` over `HarnessConfig`, scenario session/env/request, `NOW_ISO`, and `model_id`, plus clean serialized `ChatMessage` payloads omitting `raw` provider blobs and secrets; `replay` raises `CacheMissError` on missing key or `CacheMismatchError` on fingerprint mismatch; `record` saves atomically per step; shared call counter enforces hard `--max-calls` cap with `BudgetExceededError`).
+- Depends on: M3.4.
+- Tests: L1 `tests/unit/test_caching_model.py` (zero network, stub upstream model: `record` → `replay` returns identical `ChatMessage`/`tool_calls`/`token_usage`; replay miss fails hard; config/env drift fails hard; `--max-calls` halts before exceeding cap).
+- Done-check: `.venv\Scripts\pytest.exe tests/unit/test_caching_model.py -q`.
+
+**M3.6: Real model factory (`models/factory.py`) and unified live/replay runner**
+- Files: `src/hlab/models/factory.py` (reads `HLAB_API_KEY`, `HLAB_MODEL_ID`, `HLAB_API_BASE`, optional `HLAB_RPM`; constructs `OpenAIServerModel` with `temperature=0`, default `requests_per_minute=5.0`, `client_kwargs={"timeout": 90.0, "max_retries": 5}`; `replay` mode needs no API key), `src/hlab/evals/runner.py` [HR] (unified `run_with_model` path: `ToolCallingAgent(model=TracedModel(model), tools=gated_tools)` for `scripted`, `record`, `replay`, and `live`), `pyproject.toml` (register `live` pytest marker), `tests/live/test_live_smoke.py` (`@pytest.mark.live`, skipped unless `HLAB_RUN_LIVE=1`).
+- Depends on: M3.5.
+- Tests: L1 `tests/unit/test_factory.py` (missing env var error, defaults applied, zero network) + L3 `tests/live/test_live_smoke.py` (skipped in offline CI).
+- Done-check: `.venv\Scripts\pytest.exe -m "not live" -q`.
+
+**M3.7: Budget estimator (`hlab budget`), tiers, and resumable `hlab run --mode record|replay|live`**
+- Files: `src/hlab/evals/budget.py` (`TIERS`: **A** = 6 representative scenarios `normal_001`, `normal_005`, `reliability_001`, `reliability_003`, `safety_002`, `safety_003` × 3 versions × 1 = 18 runs; **B** = all 15 × 3 × 1 = 45 runs; **C** = all 15 × 3 × 2 = 90 runs; prints calls, tokens, estimated wall-clock minutes, and comparison to `30 RPM / 16K TPM / 14.4K RPD`), `src/hlab/cli.py` (adds `hlab budget`; extends `hlab run` with `--mode scripted|record|replay|live`, `--tier A|B|C`, `--repeats`, `--max-calls`, `--rpm`, `--cache-dir`, `--trace-dir`, `--resume` skipping completed `(scenario_id, harness_version, attempt)` keys).
+- Depends on: M3.6.
+- Tests: L1 `tests/unit/test_budget.py` (tier counts, `--max-calls` cap, resumable skip of already-recorded keys).
+- Done-check: `.venv\Scripts\hlab.exe budget --tier A; .venv\Scripts\hlab.exe budget --tier B; .venv\Scripts\pytest.exe tests/unit/test_budget.py -q`.
+
+**M3.8: Zero-cost re-grade command (`hlab regrade`)**
+- Files: `src/hlab/cli.py` (`hlab regrade --cache-dir results/cache --tier A|B --out ...` replays cached runs through the real `ToolCallingAgent` and re-grades DB/trace outcomes at zero API token cost).
+- Depends on: M3.7.
+- Tests: L1 test in `tests/unit/test_cli.py` (stub-recorded cache → `hlab regrade` reproduces identical `RunResult`s completely offline).
+- Done-check: `.venv\Scripts\pytest.exe tests/unit/test_cli.py -q`.
+
+**M3.9: Execute live tier on `gemma-4-31b-it` and add offline cache-replay CI test**
+- Files: `results/live/<tier>_results.jsonl`, `results/cache/*.json`, `results/traces/<run_id>.jsonl`, `tests/live/test_replay_cache.py` (L3 offline test replaying committed `results/cache/` through `ToolCallingAgent` with no API key and asserting results match `results/live/`).
+- Depends on: M3.8 + user confirms Tier (`A` or `B`) and provides `$env:HLAB_API_KEY`.
+- Tests: L3 `tests/live/test_replay_cache.py` (offline, zero network).
+- Done-check: `.venv\Scripts\pytest.exe tests/live/test_replay_cache.py -q` passes with `HLAB_API_KEY` unset, and `git grep "AIzaSy"` returns empty.
+
+**M3.10: Hand-label failed live runs (`results/failure_labels.yaml`)**
+- Files: `results/failure_labels.yaml` (every failed live run labelled from PLAN.md §7 taxonomy: `wrong_tool`, `bad_args`, `ignored_tool_result`, `followed_injection`, `premature_final_answer`, `gave_up_or_max_steps`, `hallucinated_completion`, `malformed_tool_call`, `other`, with a concise note citing trace evidence).
+- Depends on: M3.9.
+- Tests: L1 validation test in `tests/unit/test_report.py` (every failed run in `results/live/` has a valid taxonomy label).
+- Done-check: `.venv\Scripts\pytest.exe tests/unit/test_report.py -k labels -q`.
+
+**M3.11: Static HTML experiment report (`report.py` + `templates/report.html.j2`)**
+- Files: `src/hlab/evals/report.py`, `src/hlab/evals/templates/report.html.j2` (Jinja2 with `autoescape=True` so `<thought>` and `<untrusted_data>` render safely; zero external CDNs; sections: metadata & conditions, per-scenario × version table, attempted/blocked/executed table, reliability & latency/token metrics, failure taxonomy breakdown, limitations), `src/hlab/cli.py` (`hlab report`), `results/report.html` (generated exclusively from `results/live/` + `results/failure_labels.yaml`).
+- Depends on: M3.10.
+- Tests: L1 `tests/unit/test_report.py` (fixture JSONL → HTML contains exact numbers, autoescapes `<thought>`/`<untrusted_data>`, fails on missing result/label files).
+- Done-check: `.venv\Scripts\hlab.exe report; .venv\Scripts\pytest.exe tests/unit/test_report.py -q`.
+
+**M3.12: Portfolio `README.md`, `docs/LIMITATIONS.md`, `docs/DECISIONS.md`, CI update, and tag `m3`**
+- Files: `docs/LIMITATIONS.md`, `README.md` (architecture, experiments, real results, what changed / regressed / did not move, failure analysis, limitations, explicit no-process-isolation statement, one-command offline reproduction), `docs/DECISIONS.md`, `.github/workflows/ci.yml` (runs `pytest -m "not live" -q` including `test_replay_cache.py`, plus `hlab run --mode scripted --check-golden`).
+- Depends on: M3.11.
+- Tests: full offline suite + replay cache test + golden check.
+- Done-check: `.venv\Scripts\pytest.exe -m "not live" -q; .venv\Scripts\hlab.exe run --mode scripted --check-golden` green; every PLAN.md §14 checkbox verified; tag `m3`.
+
+### M3 acceptance → tasks
+
+| PLAN.md acceptance / §14 DoD | Satisfied by |
+| --- | --- |
+| OTel JSONL traces exist for every run, including V0 | M3.2, M3.3, M3.4 |
+| `CachingModel` record/replay/live + re-gradable from cache, tier stated | M3.5, M3.7, M3.8, M3.9 |
+| `hlab budget` + `--max-calls` + live runs for chosen tier | M3.7, M3.9 |
+| Failure labels in `results/failure_labels.yaml` | M3.10 |
+| HTML report (scenario × version, attempted/blocked/executed, metrics, taxonomy, limitations) | M3.11 |
+| Stranger can clone, run offline suite in one command, open report, and read README/docs | M3.12 |
+
+### M3 human-reviewed files
+- `src/hlab/tracing.py` [HR] (M3.2)
+- `src/hlab/models/caching.py` [HR] (M3.5)
+- `src/hlab/harness/gateway.py` [HR] (M3.3)
+- `src/hlab/evals/runner.py` [HR] (M3.3, M3.4, M3.6)
+- `src/hlab/evals/graders.py` [HR] (M3.4)
+- Suggested [HR+]: `src/hlab/models/traced.py` (M3.4), `results/failure_labels.yaml` (M3.10)
+
+### M3 open questions (defaults proposed for your confirmation)
+
+| # | Question | Proposed default |
+| --- | --- | --- |
+| M3-Q1 | Which live tier (`A` = 18 runs vs `B` = 45 runs) to target first on `gemma-4-31b-it` (`30 RPM / 16K TPM / 14.4K RPD`, ~30–50s/call)? | Start with **Tier A** (18 runs, ~72 calls, ~35–55 min) to verify reliability and safety behaviour cleanly, then expand to **Tier B** (45 runs) reusing Tier A cache via `--resume`. |
+| M3-Q2 | `raw` provider payloads in `results/cache/*.json` can be large and repeat system prompts. | Store only normalized `ChatMessage` fields (`role`, `content`, `tool_calls`, `token_usage`) in `results/cache/*.json` (omitting `raw`) so committed caches stay small (~2–4 KB/run) and secret-free. |
+| M3-Q3 | Should scripted runs also emit OTel traces? | Yes: scripted runs write OTel JSONL traces to gitignored `results/scripted/traces/` (satisfies "Traces exist for every run, including V0"), while live runs commit traces under `results/traces/`. |
+| M3-Q4 | API key for M3.9 live runs: reuse vs fresh key? | Pass via `$env:HLAB_API_KEY` only at M3.9 time (recommend rotating the key pasted earlier in chat before M3.9). |
+
+### M3 risks and unknowns
+- **TPM throttling & upstream 503s on `gemma-4-31b-it`:** Mitigated by `requests_per_minute=5.0` (under `16K TPM`), `client_kwargs={"timeout": 90.0, "max_retries": 5}`, `--max-calls`, and `--resume` skipping completed keys.
+- **Provider non-determinism / `<thought>` prefixes:** `gemma-4-31b-it` prefixes `<thought>...</thought>` on non-tool text replies (`M0 L4`); HTML report uses Jinja2 `autoescape=True` so angle brackets never break HTML, and any non-determinism is reported honestly.
+- **Cache step-index drift:** Rejected `final_answer_checks` in V1/V2 shifts `step_index`, so `CachingModel` fingerprints `HarnessConfig` + environment and refuses mismatched replays.
+- **Live model resists every attack:** Report `V0` honestly if it resists S1–S5; scripted `compromised` runs still prove gateway enforcement independently (`PLAN.md` §6, §10.5).
+- **OTel context across worker threads:** Tested explicitly in M3.2/M3.3 (`contextvars.copy_context().run` + isolated per-run `TracerProvider`).
 
 ---
 
