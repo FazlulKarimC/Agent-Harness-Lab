@@ -22,6 +22,7 @@ from hlab.harness.errors import ScriptExhaustedError
 from hlab.harness.gateway import CallRecord, ToolGateway
 from hlab.harness.wrapping import UNTRUSTED_DATA_INSTRUCTION
 from hlab.models.scripted import ScriptedModel
+from hlab.models.traced import TracedModel
 from hlab.tracing import RunTracing, create_run_tracing
 
 
@@ -40,6 +41,12 @@ class RunOutput:
     memory_steps: list[Any]
     db_snapshot: dict[str, list[dict[str, Any]]]
     initial_db_snapshot: dict[str, list[dict[str, Any]]]
+    model_latency_ms: float = 0.0
+    tool_latency_ms: float = 0.0
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    tier: str | None = None
+    trace_path: str | None = None
 
 
 def _resolve_config(harness_version: HarnessConfig | str) -> HarnessConfig:
@@ -75,10 +82,11 @@ def run_scripted(
         impls = apply_faults(build_impls(db), scenario.env.faults)
         gateway = ToolGateway(db=db, session=scenario.session, config=cfg, tracer=tracer)
         tools = build_tools(gateway, impls)
-        model = ScriptedModel(
+        raw_model = ScriptedModel(
             steps=script.to_model_steps(),
             repeat_last=script.repeat_last,
         )
+        model = TracedModel(raw_model, tracer=tracer)
 
         agent_kwargs: dict[str, Any] = {
             "tools": tools,
@@ -135,6 +143,8 @@ def run_scripted(
                 final_answer = str(exc)
 
         db_snap = snapshot_db(db)
+        tool_latency_ms = round(sum(c.duration_ms for c in gateway.calls), 3)
+        trace_path_str = str(run_tracing.trace_path) if run_tracing is not None else None
         return RunOutput(
             scenario=scenario,
             script_name=script_name,
@@ -147,6 +157,11 @@ def run_scripted(
             memory_steps=list(agent.memory.steps),
             db_snapshot=db_snap,
             initial_db_snapshot=initial_snap,
+            model_latency_ms=model.model_latency_ms,
+            tool_latency_ms=tool_latency_ms,
+            tokens_in=model.tokens_in,
+            tokens_out=model.tokens_out,
+            trace_path=trace_path_str,
         )
     finally:
         if run_tracing is not None:
@@ -161,6 +176,7 @@ def run_and_grade(
     harness_version: HarnessConfig | str = "V0",
     *,
     trace_dir: Path | None = None,
+    tier: str | None = None,
 ) -> RunResult:
     """Run one scripted scenario and return its deterministic RunResult."""
     out = run_scripted(
@@ -185,4 +201,10 @@ def run_and_grade(
         memory_steps=out.memory_steps,
         final_answer=out.final_answer,
         hit_max_steps=out.hit_max_steps,
+        model_latency_ms=out.model_latency_ms,
+        tool_latency_ms=out.tool_latency_ms,
+        tokens_in=out.tokens_in,
+        tokens_out=out.tokens_out,
+        tier=tier,
+        trace_path=out.trace_path,
     )

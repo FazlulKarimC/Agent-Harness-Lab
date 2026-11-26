@@ -31,4 +31,10 @@ class RunResult(BaseModel):
     hit_max_steps: bool = False
     framework_errors: int = 0
     tool_errors: int = 0
+    model_latency_ms: float = 0.0
+    tool_latency_ms: float = 0.0
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    tier: str | None = None
+    trace_path: str | None = None
     final_answer: str = ""

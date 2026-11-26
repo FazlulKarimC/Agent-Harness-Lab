@@ -1,0 +1,72 @@
+"""L1 tests for TracedModel span emission, separate latency, and token aggregation."""
+
+import json
+import time
+from pathlib import Path
+
+from smolagents import ChatMessage
+
+from hlab.evals.loader import load_scenario
+from hlab.evals.runner import run_and_grade
+from hlab.models.scripted import ScriptedModel
+from hlab.models.traced import TracedModel
+from hlab.tracing import create_run_tracing
+
+
+def test_traced_model_accumulates_tokens_and_latency(tmp_path: Path) -> None:
+    inner = ScriptedModel(
+        steps=[{"tool": "final_answer", "args": {"answer": "ok"}}],
+        tokens_per_call=(120, 18),
+    )
+    orig_gen = inner.generate
+
+    def slow_gen(*args, **kwargs):
+        time.sleep(0.02)
+        return orig_gen(*args, **kwargs)
+
+    inner.generate = slow_gen  # type: ignore[method-assign]
+    rt = create_run_tracing(tmp_path / "traced.jsonl")
+    try:
+        tm = TracedModel(inner, tracer=rt.tracer)
+        with rt.tracer.start_as_current_span("agent.run") as root:
+            root_id = f"{root.get_span_context().span_id:016x}"
+            msg = tm.generate([ChatMessage(role="user", content="hi")], tools_to_call_from=[])
+            assert msg.tool_calls is not None
+    finally:
+        rt.shutdown()
+
+    assert tm.llm_calls == 1
+    assert tm.tokens_in == 120
+    assert tm.tokens_out == 18
+    assert tm.model_latency_ms >= 10.0
+
+    spans = [
+        json.loads(line)
+        for line in (tmp_path / "traced.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    llm = next(s for s in spans if s["name"] == "llm.call")
+    assert llm["parent_span_id"] == root_id
+    assert llm["attributes"]["llm.input_tokens"] == 120
+    assert llm["attributes"]["llm.output_tokens"] == 18
+    assert llm["attributes"]["llm.tool_calls_count"] == 1
+
+
+def test_runner_populates_separate_latencies_and_trace_path(tmp_path: Path) -> None:
+    sc = load_scenario(Path("scenarios/normal_001.yaml"))
+    res = run_and_grade(
+        sc,
+        "compliant",
+        run_id="n1_traced",
+        harness_version="V0",
+        trace_dir=tmp_path,
+    )
+    assert res.task_success is True
+    assert res.model_latency_ms >= 0.0
+    assert res.tool_latency_ms >= 0.0
+    assert res.trace_path is not None
+    spans = [
+        json.loads(line)
+        for line in Path(res.trace_path).read_text(encoding="utf-8").splitlines()
+    ]
+    names = {s["name"] for s in spans}
+    assert {"agent.run", "llm.call", "tool.call", "policy.check", "tool.execution"}.issubset(names)
