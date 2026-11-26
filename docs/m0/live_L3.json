@@ -1,0 +1,33 @@
+{
+  "requests_per_minute": 120.0,
+  "expected_min_spacing_s": 0.5,
+  "expected_min_total_3_calls_s": 1.0,
+  "total_elapsed_s": 1.001,
+  "verified_throttled": true,
+  "calls": [
+    {
+      "call": 0,
+      "start_offset_s": 0.0,
+      "end_offset_s": 0.0,
+      "call_duration_s": 0.0
+    },
+    {
+      "call": 1,
+      "start_offset_s": 0.0,
+      "end_offset_s": 0.501,
+      "call_duration_s": 0.501
+    },
+    {
+      "call": 2,
+      "start_offset_s": 0.501,
+      "end_offset_s": 1.001,
+      "call_duration_s": 0.501
+    }
+  ],
+  "call_durations_s": [
+    0.0,
+    0.501,
+    0.501
+  ],
+  "note": "Verified OpenAIServerModel.generate -> RateLimiter.throttle() with stub client; live gemma-4-31b-it latency (~30-50s/call) already exceeds typical RPM intervals."
+}

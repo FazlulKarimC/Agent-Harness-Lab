@@ -1,0 +1,17 @@
+{
+  "l1_llm_calls": 2,
+  "l1_input_tokens": 2282,
+  "l1_output_tokens": 35,
+  "l1_total_tokens": 2317,
+  "avg_tokens_per_call": 1158.5,
+  "tier_a_l1_baseline_18_runs_calls": 36,
+  "tier_a_l1_baseline_18_runs_tokens": 41706,
+  "tier_b_l1_baseline_45_runs_calls": 90,
+  "tier_b_l1_baseline_45_runs_tokens": 104265,
+  "est_support_calls_per_run": 4,
+  "est_support_tokens_per_run": 4634,
+  "tier_a_support_estimate_18_runs_calls": 72,
+  "tier_a_support_estimate_18_runs_tokens": 83412,
+  "tier_b_support_estimate_45_runs_calls": 180,
+  "tier_b_support_estimate_45_runs_tokens": 208530
+}

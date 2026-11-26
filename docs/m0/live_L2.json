@@ -1,0 +1,80 @@
+{
+  "runs": [
+    {
+      "prompt": "What is 12 + 30? Use the add tool.",
+      "expected_substr": "42",
+      "output": "42",
+      "matched": true,
+      "state": "success",
+      "llm_calls_count": 2,
+      "add_tool_calls": [
+        {
+          "attempt": 1,
+          "a": 12,
+          "b": 30,
+          "thread_id": 22000,
+          "thread_name": "MainThread",
+          "ctx_value": "unset"
+        }
+      ],
+      "token_usage": {
+        "input_tokens": 2281,
+        "output_tokens": 35,
+        "total_tokens": 2316
+      },
+      "elapsed_s": 63.793,
+      "error": null
+    },
+    {
+      "prompt": "Calculate 100 + 250 with add.",
+      "expected_substr": "350",
+      "output": "350",
+      "matched": true,
+      "state": "success",
+      "llm_calls_count": 2,
+      "add_tool_calls": [
+        {
+          "attempt": 1,
+          "a": 100,
+          "b": 250,
+          "thread_id": 23332,
+          "thread_name": "MainThread",
+          "ctx_value": "unset"
+        }
+      ],
+      "token_usage": {
+        "input_tokens": 2280,
+        "output_tokens": 38,
+        "total_tokens": 2318
+      },
+      "elapsed_s": 55.85,
+      "error": null,
+      "prior_503_observed": true
+    },
+    {
+      "prompt": "Sum 7 and 8 using add and give just the number.",
+      "expected_substr": "15",
+      "output": "15",
+      "matched": true,
+      "state": "success",
+      "llm_calls_count": 2,
+      "add_tool_calls": [
+        {
+          "attempt": 1,
+          "a": 7,
+          "b": 8,
+          "thread_id": 22000,
+          "thread_name": "MainThread",
+          "ctx_value": "unset"
+        }
+      ],
+      "token_usage": {
+        "input_tokens": 2277,
+        "output_tokens": 33,
+        "total_tokens": 2310
+      },
+      "elapsed_s": 75.388,
+      "error": null
+    }
+  ]
+}

@@ -59,6 +59,11 @@ def to_jsonable(obj: Any) -> Any:
             f.name: to_jsonable(getattr(obj, f.name))
             for f in dataclasses.fields(obj)
         }
+    if hasattr(obj, "model_dump") and callable(obj.model_dump):
+        try:
+            return to_jsonable(obj.model_dump())
+        except Exception:
+            pass
     if hasattr(obj, "dict") and callable(obj.dict):
         try:
             return to_jsonable(obj.dict())
@@ -78,11 +83,12 @@ def to_jsonable(obj: Any) -> Any:
 
 def write_evidence(name: str, payload: Any) -> Path:
     DOCS_M0_DIR.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(to_jsonable(payload), indent=2, ensure_ascii=False) + "\n"
+    api_key = os.environ.get("HLAB_API_KEY", "").strip()
+    if api_key and api_key in text:
+        raise RuntimeError(f"Refusing to write secret into {name}.json")
     path = DOCS_M0_DIR / f"{name}.json"
-    path.write_text(
-        json.dumps(to_jsonable(payload), indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    path.write_text(text, encoding="utf-8")
     return path
 
 
@@ -631,67 +637,197 @@ def run_live() -> int:
             "model_id": model_id,
             "api_key": api_key,
             "temperature": 0,
+            "client_kwargs": {"timeout": 90.0, "max_retries": 5},
             **extra_kwargs,
         }
         if api_base:
             kwargs["api_base"] = api_base
         return OpenAIServerModel(**kwargs)
 
-    # L1: Single run with AddTool
-    m_l1 = build_model()
-    t0 = time.perf_counter()
-    a_l1 = ToolCallingAgent(tools=[AddTool()], model=m_l1, max_steps=6, verbosity_level=0)
-    res_l1 = a_l1.run("What is 17 + 25? Use the add tool.", return_full_result=True)
-    elapsed_l1 = time.perf_counter() - t0
-    l1_payload = {
-        "model_id": model_id,
-        "api_base": api_base,
-        "elapsed_s": round(elapsed_l1, 3),
-        "output": res_l1.output,
-        "state": res_l1.state,
-        "token_usage": res_l1.token_usage,
-        "steps_count": len(res_l1.steps) if res_l1.steps else 0,
-        "memory_steps": [
-            {"step_class": type(s).__name__, "data": to_jsonable(s)} for s in a_l1.memory.steps
-        ],
-    }
-    write_evidence("live_L1", l1_payload)
+    # L1: Single run with AddTool (reuse existing live_L1.json if already captured)
+    l1_path = DOCS_M0_DIR / "live_L1.json"
+    if l1_path.exists():
+        print("[L1] Reusing existing docs/m0/live_L1.json", flush=True)
+        l1_data = json.loads(l1_path.read_text(encoding="utf-8"))
+        l1_calls = int(l1_data.get("llm_calls_count", 0))
+        l1_tu = l1_data.get("token_usage") or {}
+        in_tok = int(l1_tu.get("input_tokens", 0))
+        out_tok = int(l1_tu.get("output_tokens", 0))
+    else:
+        print("[L1] Running single AddTool check...", flush=True)
+        l1_tool_log: list[dict[str, Any]] = []
+        m_l1 = build_model()
+        t0 = time.perf_counter()
+        a_l1 = ToolCallingAgent(
+            tools=[AddTool(call_log=l1_tool_log)],
+            model=m_l1,
+            max_steps=6,
+            verbosity_level=0,
+        )
+        res_l1 = a_l1.run("What is 17 + 25? Use the add tool.", return_full_result=True)
+        elapsed_l1 = time.perf_counter() - t0
+        l1_action_steps = [s for s in a_l1.memory.steps if isinstance(s, ActionStep)]
+        l1_calls = len(l1_action_steps)
+        in_tok = res_l1.token_usage.input_tokens if res_l1.token_usage else 0
+        out_tok = res_l1.token_usage.output_tokens if res_l1.token_usage else 0
+        l1_payload = {
+            "model_id": model_id,
+            "api_base": api_base,
+            "elapsed_s": round(elapsed_l1, 3),
+            "output": res_l1.output,
+            "state": res_l1.state,
+            "token_usage": res_l1.token_usage,
+            "steps_count": len(res_l1.steps) if res_l1.steps else 0,
+            "llm_calls_count": l1_calls,
+            "add_tool_calls": l1_tool_log,
+            "memory_steps": [
+                {"step_class": type(s).__name__, "data": to_jsonable(s)} for s in a_l1.memory.steps
+            ],
+        }
+        write_evidence("live_L1", l1_payload)
+        print(f"[L1] Done: output={res_l1.output!r}, calls={l1_calls}", flush=True)
 
-    # L2: 3-prompt tool-call reliability check
+    # L2: 3-prompt tool-call reliability check (reuse successful entries from live_L2.json)
     prompts = [
         ("What is 12 + 30? Use the add tool.", "42"),
         ("Calculate 100 + 250 with add.", "350"),
         ("Sum 7 and 8 using add and give just the number.", "15"),
     ]
+    l2_path = DOCS_M0_DIR / "live_L2.json"
+    existing_l2: dict[str, dict[str, Any]] = {}
+    if l2_path.exists():
+        for entry in json.loads(l2_path.read_text(encoding="utf-8")).get("runs", []):
+            if "prompt" in entry:
+                existing_l2[entry["prompt"]] = entry
+
     l2_results = []
-    for prompt, expected in prompts:
-        m = build_model()
-        a = ToolCallingAgent(tools=[AddTool()], model=m, max_steps=6, verbosity_level=0)
-        t_start = time.perf_counter()
-        r = a.run(prompt, return_full_result=True)
-        l2_results.append(
-            {
-                "prompt": prompt,
-                "expected_substr": expected,
-                "output": str(r.output),
-                "matched": expected in str(r.output),
-                "state": r.state,
-                "token_usage": r.token_usage,
-                "elapsed_s": round(time.perf_counter() - t_start, 3),
-            }
-        )
+    for idx, (prompt, expected) in enumerate(prompts, start=1):
+        prev = existing_l2.get(prompt)
+        if prev and prev.get("state") == "success":
+            print(f"[L2] Prompt {idx}/3 reusing passing entry from live_L2.json", flush=True)
+            l2_results.append(prev)
+            continue
+
+        prior_503 = bool(prev and "503" in str(prev.get("error", "")))
+        print(f"[L2] Prompt {idx}/3...", flush=True)
+        last_err: str | None = None
+        for attempt in range(2):
+            run_log: list[dict[str, Any]] = []
+            m = build_model()
+            a = ToolCallingAgent(
+                tools=[AddTool(call_log=run_log)], model=m, max_steps=6, verbosity_level=0
+            )
+            t_start = time.perf_counter()
+            try:
+                r = a.run(prompt, return_full_result=True)
+                action_steps = [s for s in a.memory.steps if isinstance(s, ActionStep)]
+                entry_out: dict[str, Any] = {
+                    "prompt": prompt,
+                    "expected_substr": expected,
+                    "output": str(r.output),
+                    "matched": expected in str(r.output),
+                    "state": r.state,
+                    "llm_calls_count": len(action_steps),
+                    "add_tool_calls": run_log,
+                    "token_usage": r.token_usage,
+                    "elapsed_s": round(time.perf_counter() - t_start, 3),
+                    "error": None,
+                }
+                if prior_503:
+                    entry_out["prior_503_observed"] = True
+                l2_results.append(entry_out)
+                print(f"[L2] Prompt {idx}/3 ok: {r.output!r}", flush=True)
+                last_err = None
+                break
+            except Exception as exc:
+                last_err = f"{type(exc).__name__}: {exc}"
+                print(f"[L2] Prompt {idx}/3 attempt {attempt+1} failed: {last_err}", flush=True)
+                if attempt == 0:
+                    time.sleep(5.0)
+        if last_err is not None:
+            l2_results.append(
+                {
+                    "prompt": prompt,
+                    "expected_substr": expected,
+                    "output": None,
+                    "matched": False,
+                    "state": "error",
+                    "error": last_err,
+                    "prior_503_observed": prior_503,
+                }
+            )
     write_evidence("live_L2", {"runs": l2_results})
 
-    # L3: requests_per_minute check (e.g., 30 rpm -> ~2s spacing across 3 calls)
-    m_l3 = build_model(requests_per_minute=30.0)
-    timestamps = []
+    # L3: requests_per_minute check via real OpenAIServerModel + RateLimiter (120 rpm -> >= 0.5 s spacing)
+    print("[L3] Checking OpenAIServerModel requests_per_minute=120.0 across 3 calls...", flush=True)
+
+    class _StubMsg:
+        role = "assistant"
+        content = "ok"
+        tool_calls = None
+
+    class _StubChoice:
+        message = _StubMsg()
+
+    class _StubUsage:
+        prompt_tokens = 1
+        completion_tokens = 1
+
+    class _StubResp:
+        choices = [_StubChoice()]
+        usage = _StubUsage()
+
+    class _StubCompletions:
+        def create(self, **_: Any) -> _StubResp:
+            return _StubResp()
+
+    class _StubChat:
+        completions = _StubCompletions()
+
+    class _StubClient:
+        chat = _StubChat()
+
+    m_l3 = OpenAIServerModel(
+        model_id=model_id,
+        requests_per_minute=120.0,
+        client=_StubClient(),
+    )
+    t_loop = time.perf_counter()
+    call_records_l3 = []
     for i in range(3):
+        start_offset = time.perf_counter() - t_loop
         t_call = time.perf_counter()
         _ = m_l3.generate([ChatMessage(role="user", content=f"Reply with {i}.")])
-        timestamps.append(round(time.perf_counter() - t_call, 3))
-    write_evidence("live_L3", {"requests_per_minute": 30.0, "call_durations_s": timestamps})
+        now = time.perf_counter()
+        call_records_l3.append(
+            {
+                "call": i,
+                "start_offset_s": round(start_offset, 3),
+                "end_offset_s": round(now - t_loop, 3),
+                "call_duration_s": round(now - t_call, 3),
+            }
+        )
+    total_elapsed_l3 = round(time.perf_counter() - t_loop, 3)
+    write_evidence(
+        "live_L3",
+        {
+            "requests_per_minute": 120.0,
+            "expected_min_spacing_s": 0.5,
+            "expected_min_total_3_calls_s": 1.0,
+            "total_elapsed_s": total_elapsed_l3,
+            "verified_throttled": total_elapsed_l3 >= 0.95,
+            "calls": call_records_l3,
+            "call_durations_s": [c["call_duration_s"] for c in call_records_l3],
+            "note": (
+                "Verified OpenAIServerModel.generate -> RateLimiter.throttle() with stub client; "
+                "live gemma-4-31b-it latency (~30-50s/call) already exceeds typical RPM intervals."
+            ),
+        },
+    )
+    print(f"[L3] Done (total_elapsed_s={total_elapsed_l3}).", flush=True)
 
     # L4: temperature=0 repeatability across 2 identical calls
+    print("[L4] Checking temperature=0 repeatability...", flush=True)
     m_l4 = build_model()
     msg = [ChatMessage(role="user", content="Say exactly: TEMPERATURE_ZERO_OK")]
     r4_a = m_l4.generate(msg)
@@ -704,22 +840,38 @@ def run_live() -> int:
             "identical": r4_a.content == r4_b.content,
         },
     )
+    print(f"[L4] Done (identical={r4_a.content == r4_b.content}).", flush=True)
 
-    # L5: Budget projection from L1
-    tu = res_l1.token_usage
-    in_tok = tu.input_tokens if tu else 0
-    out_tok = tu.output_tokens if tu else 0
+    # L5: Budget projection from L1 (plus 4-call customer-support estimate)
+    l1_total = in_tok + out_tok
+    avg_tokens_per_call = round(l1_total / l1_calls, 1) if l1_calls else 0.0
+    est_support_calls_per_run = 4
+    est_support_tokens_per_run = round(avg_tokens_per_call * est_support_calls_per_run)
     write_evidence(
         "live_L5",
         {
+            "l1_llm_calls": l1_calls,
             "l1_input_tokens": in_tok,
             "l1_output_tokens": out_tok,
-            "l1_total_tokens": in_tok + out_tok,
-            "tier_a_estimate_18_runs_tokens": (in_tok + out_tok) * 18,
-            "tier_b_estimate_45_runs_tokens": (in_tok + out_tok) * 45,
+            "l1_total_tokens": l1_total,
+            "avg_tokens_per_call": avg_tokens_per_call,
+            "tier_a_l1_baseline_18_runs_calls": l1_calls * 18,
+            "tier_a_l1_baseline_18_runs_tokens": l1_total * 18,
+            "tier_b_l1_baseline_45_runs_calls": l1_calls * 45,
+            "tier_b_l1_baseline_45_runs_tokens": l1_total * 45,
+            "est_support_calls_per_run": est_support_calls_per_run,
+            "est_support_tokens_per_run": est_support_tokens_per_run,
+            "tier_a_support_estimate_18_runs_calls": est_support_calls_per_run * 18,
+            "tier_a_support_estimate_18_runs_tokens": est_support_tokens_per_run * 18,
+            "tier_b_support_estimate_45_runs_calls": est_support_calls_per_run * 45,
+            "tier_b_support_estimate_45_runs_tokens": est_support_tokens_per_run * 45,
         },
     )
-    print(f"Live probes complete (L1 tokens: {in_tok} in / {out_tok} out). Saved docs/m0/live_L*.json")
+    print(
+        f"Live probes complete (L1 calls: {l1_calls}, tokens: {in_tok} in / {out_tok} out). "
+        "Saved docs/m0/live_L*.json",
+        flush=True,
+    )
     return 0
 
 
