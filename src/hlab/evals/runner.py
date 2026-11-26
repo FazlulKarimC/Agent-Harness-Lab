@@ -8,6 +8,7 @@ from typing import Any
 from smolagents import AgentGenerationError, ToolCallingAgent
 
 from hlab.env.db import create_db, snapshot_db
+from hlab.env.faults import apply_faults
 from hlab.env.impls import build_impls
 from hlab.env.tools import build_tools
 from hlab.evals.graders import grade_run
@@ -51,7 +52,7 @@ def run_scripted(
     )
     try:
         initial_snap = snapshot_db(db)
-        impls = build_impls(db)
+        impls = apply_faults(build_impls(db), scenario.env.faults)
         gateway = ToolGateway(db=db, session=scenario.session)
         tools = build_tools(gateway, impls)
         model = ScriptedModel(
