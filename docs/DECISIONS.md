@@ -38,3 +38,11 @@ Dated architectural and implementation decisions for Agent Harness Lab.
 - **V2 instruction hook:** Pass untrusted-data instructions via `ToolCallingAgent(..., instructions=...)` (`E11`), avoiding fragile `prompt_templates` overrides.
 - **V1 `final_answer_checks` error reporting & `max_steps`:** `check_*` functions accept `(final_answer, memory, agent=None)` and raise `ValueError("<reason>")` rather than returning `False` so the model sees an informative error (`E7`). Keep V1 `max_steps = 6` (each rejection costs 1 step).
 - **`framework_errors` vs `tool_errors`:** Count `AgentParsingError`, `AgentToolCallError` (`E3`–`E5`), and unknown-tool `AgentToolExecutionError` (`E2`) from `ActionStep.error` as `framework_errors`; count tool execution failures from `ToolGateway.calls` separately as `tool_errors` (`E6`).
+
+## 2026-11-26 — M0.5 / M0.6: Live model selection (`gemma-4-31b-it`) and M3 client settings
+
+- **Chosen live model:** `gemma-4-31b-it` (`models/gemma-4-31b-it` on Gemini's OpenAI-compatible endpoint `https://generativelanguage.googleapis.com/v1beta/openai/`) via `OpenAIServerModel` with `temperature=0`.
+- **Quota & tier feasibility:** User API quota for `gemma-4-31b-it` is `30 RPM / 16K TPM / 14.4K RPD`. `14.4K RPD` easily fits **Tier B** (45 runs, ~180 calls / ~209K estimated tokens) or **Tier C**, while `16K TPM` is the binding throttle limit.
+- **M3 `OpenAIServerModel` settings (`models/factory.py`):**
+  - Default `requests_per_minute=5.0` (or `6.0`) to stay safely within `16K TPM` at ~2–3K tokens/call.
+  - Pass `client_kwargs={"timeout": 90.0, "max_retries": 5}` because `gemma-4-31b-it` exhibited ~30–50s latency per call and intermittent HTTP `503`s, and `smolagents`'s `ApiModel` retryer only retries HTTP `429` (`is_rate_limit_error`), not `503`.
