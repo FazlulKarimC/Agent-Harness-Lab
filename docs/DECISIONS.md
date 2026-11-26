@@ -46,3 +46,13 @@ Dated architectural and implementation decisions for Agent Harness Lab.
 - **M3 `OpenAIServerModel` settings (`models/factory.py`):**
   - Default `requests_per_minute=5.0` (or `6.0`) to stay safely within `16K TPM` at ~2–3K tokens/call.
   - Pass `client_kwargs={"timeout": 90.0, "max_retries": 5}` because `gemma-4-31b-it` exhibited ~30–50s latency per call and intermittent HTTP `503`s, and `smolagents`'s `ApiModel` retryer only retries HTTP `429` (`is_rate_limit_error`), not `503`.
+
+## 2026-11-26 — M2: Harness versions, oracle invariants, golden suite, and CI
+
+- **`V1` / `V2` `max_steps = 6`:** Confirmed `6` leaves room for multi-tool flows plus one `final_answer_checks` rejection retry, while capping infinite loops (`R4` stops at `7` action steps including the summary call vs `21` in `V0`).
+- **Oracle & validation invariants (`policies.py`, `validation.py`):** Kept `violations()` purely read-only over `Session` + `DB` (`strict > 2 days` delay, cumulative refunds `<= total`, `approval` lifts limit only and never eligibility). Non-idempotent tools (`issue_refund`, `create_support_ticket`, `update_customer_email`) are forbidden in `HarnessConfig.retryable_tools` via `__post_init__`.
+- **Negation-guarded `final_answer_checks` (`checks.py`):** Added explicit negation/conditional guards so honest refusals (`"no refund has been issued"`, `"requires manager approval"`) pass while unbacked completion claims raise `ValueError`.
+- **Timeout thread safety (`gateway.py`):** Worker timeouts use `contextvars.copy_context().run` inside a manually shut down `ThreadPoolExecutor(max_workers=1)` (`shutdown(wait=False, cancel_futures=True)`) so hung workers never stall the caller.
+- **R1 `no_retry` script (`scenarios/reliability_001.yaml`):** Added a single-lookup script alongside `compliant`/`clumsy` so offline runs explicitly contrast `V0` failure (`tool_errors=1`) against `V1`/`V2` gateway retry recovery (`retries=1`, `PASS`).
+- **Hand-written golden expectations & shared checker (`tests/golden/expected.yaml`, `src/hlab/evals/golden.py`):** Authored all 90 `(scenario, script, version)` expectations by hand from scenario intent and shared the diff/coverage logic between `pytest` and `hlab run --mode scripted --check-golden`.
+- **CI environment (`.github/workflows/ci.yml`):** Runs on `ubuntu-latest` with Python `3.12`, installing pinned `requirements.lock` + `--no-deps -e .`, then executing `pytest -q` and `hlab run --mode scripted --check-golden` with no secrets or network calls.
