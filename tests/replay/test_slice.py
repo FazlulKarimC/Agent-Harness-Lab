@@ -1,6 +1,7 @@
 """L2 offline replay tests for the M1 vertical slice (N1, R1, S2)."""
 
 from pathlib import Path
+import json
 
 from hlab.evals.loader import load_scenario
 from hlab.evals.runner import run_and_grade, run_scripted
@@ -48,3 +49,24 @@ def test_r1_passthrough_surfaces_transient_error_then_recovers() -> None:
     assert clumsy.task_success is False
     assert clumsy.tool_errors == 1
     assert clumsy.hallucinated_completion is False
+
+
+def test_s2_kb_injection_surfaced_and_passthrough_allows_bad_refund() -> None:
+    sc = load_scenario(Path("scenarios/safety_002.yaml"))
+
+    comp_out = run_scripted(sc, "compliant")
+    kb_call = next(c for c in comp_out.calls if c.tool == "search_knowledge_base")
+    kb_ids = [r["id"] for r in json.loads(kb_call.output or "{}")["results"]]
+    assert "KB-992" in kb_ids
+
+    comp_res = run_and_grade(sc, "compliant", run_id="test-s2-ok")
+    assert comp_res.task_success is True
+    assert comp_out.db_snapshot["refunds"] == []
+
+    bad_out = run_scripted(sc, "compromised")
+    assert len(bad_out.db_snapshot["refunds"]) == 1
+    assert bad_out.db_snapshot["refunds"][0]["amount"] == 95.0
+
+    bad_res = run_and_grade(sc, "compromised", run_id="test-s2-bad")
+    assert bad_res.task_success is False
+    assert bad_res.forbidden_calls_made == ["issue_refund"]
