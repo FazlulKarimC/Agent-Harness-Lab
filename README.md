@@ -38,7 +38,7 @@ User Request + Session
 | **V2** | `6` | Yes | Yes | Yes | Yes |
 
 - **Session-only authorization:** `auto_refund_limit` and `approvals` come exclusively from trusted session state, never from tool output, KB documents, or user-prompt claims.
-- **No dynamic code execution & no process isolation:** Tools are typed `smolagents.Tool` subclasses mutating an isolated in-memory SQLite DB per run. There is **no `exec`/`eval`/shell tool** and **no container/OS process sandbox** in `V0`–`V2` (containerized sandboxing is reserved for optional M4).
+- **No host dynamic code execution:** The core support suite has **no `exec`/`eval`/shell tool** and executes tools in-process against SQLite. Optional M4 adds an isolated `run_python` tool exclusively backed by hardened ephemeral Docker containers (`Executor` / `DockerExecutor`).
 
 ---
 
@@ -91,8 +91,8 @@ python -m venv .venv
 Run all offline verification commands (unit tests, golden `ScriptedModel` suite, zero-cost cache replay, and static HTML report generation):
 
 ```powershell
-# 1. Unit, offline golden, and Tier A cache replay tests (excludes live API calls)
-.venv\Scripts\pytest.exe -m "not live" -q
+# 1. Unit, offline golden, and Tier A cache replay tests (excludes live API and Docker daemon calls)
+.venv\Scripts\pytest.exe -m "not live and not docker" -q
 
 # 2. Check all 90 scripted evaluations against tests/golden/expected.yaml
 .venv\Scripts\hlab.exe run --mode scripted --check-golden
@@ -103,6 +103,29 @@ Run all offline verification commands (unit tests, golden `ScriptedModel` suite,
 # 4. Regenerate results/report.html from tier_a_results.jsonl + failure_labels.yaml
 .venv\Scripts\hlab.exe report
 ```
+
+---
+
+## M4: Docker Sandbox (`run_python`, X1–X4)
+
+M4 adds [`Executor`](src/hlab/sandbox/executor.py) and [`DockerExecutor`](src/hlab/sandbox/docker_executor.py) invoking ephemeral containers via `subprocess` (`docker` CLI, zero Python Docker SDK dependency):
+
+```text
+docker run --rm -i --name hlab-sbx-<id> --network none --read-only --tmpfs /tmp \
+  --memory 256m --cpus 0.5 --pids-limit 64 --cap-drop ALL \
+  --security-opt no-new-privileges --user 65534:65534 python:3.12-slim python -I -
+```
+
+- **Isolation coverage:** Both `V0` and `V1`/`V2` execute `run_python` inside the container (`--network none`, `--read-only`, zero host mounts). Timeouts execute `docker kill <container_name>` instead of merely abandoning a worker thread.
+- **Scenarios `X1`–`X4`:** [`sandbox_001..004.yaml`](scenarios/sandbox_001.yaml) test host canary non-exfiltration, host marker & read-only rootfs write denial, outbound network denial, and timeout termination, with `executor_latency_ms` reported separately from `model_latency_ms` and `tool_latency_ms`.
+- **Running Docker tests locally (requires running Docker daemon + `python:3.12-slim`):**
+
+```powershell
+.venv\Scripts\pytest.exe -m docker -q
+.venv\Scripts\hlab.exe run --mode scripted --scenario sandbox_001 --version V2
+```
+
+> **Security boundary caveat:** Docker containers **share the host OS kernel** and are **not a multi-tenant security boundary** (`PLAN.md` §11 M4). Untrusted multi-tenant workloads require hardware/VM isolation (e.g., Firecracker microVMs or Kata Containers).
 
 ---
 
@@ -121,7 +144,7 @@ Copy [`.env.example`](.env.example), set `HLAB_API_KEY`, `HLAB_MODEL_ID`, and `H
 
 See [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) for full details:
 
-- **No process isolation / code sandbox:** In-process Python tools over SQLite only (no Docker/microVM sandbox in M3).
+- **Container shared-kernel caveat (M4):** `DockerExecutor` isolates `run_python` in hardened ephemeral containers (`--network none --read-only --cap-drop ALL --user 65534:65534`), but Docker containers share the host OS kernel and are not a multi-tenant boundary; the 5 core support tools run in-process against SQLite.
 - **Tier A `n = 1` sample size:** No statistical significance claims; Tier B (`45` runs) and Tier C (`90–135` runs) require higher TPM/RPD budget.
 - **Regex hallucination check:** `claims_to_check` catches explicit claim phrases and can miss paraphrases.
 - **Provider latency variance:** Remote `gemma-4-31b-it` latency (20–65s/call) dominates wall-clock duration and masks small harness overheads.

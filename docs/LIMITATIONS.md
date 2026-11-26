@@ -1,12 +1,13 @@
 # Limitations and Scope
 
-This document summarizes the engineering scope, evaluation constraints, and known gaps of **Agent Harness Lab** as of Milestone M3.
+This document summarizes the engineering scope, evaluation constraints, and known gaps of **Agent Harness Lab** through Milestone M4.
 
-## 1. No Process Isolation or Code-Execution Sandbox
+## 1. Isolation & Sandbox Boundaries
 
-- **Tools are in-process Python functions (`smolagents.Tool` subclasses)** operating against an in-memory SQLite database. There is **no container, VM, OS namespace, seccomp, or filesystem/network isolation** around tool execution.
-- **No dynamic code execution:** As required by project rules, no `exec`, `eval`, or shell execution tool is exposed in any harness version (`V0`, `V1`, `V2`).
-- Optional **M4** (not yet implemented) would add a containerized Docker/microVM sandbox if arbitrary code/filesystem tools are ever introduced.
+- **Core support tools (5 SQLite tools):** Remain in-process Python `smolagents.Tool` subclasses mutating an ephemeral per-run in-memory SQLite database.
+- **M4 `run_python` Docker sandbox:** M4 introduces `run_python` gated behind `ToolGateway` and executed via `DockerExecutor` (`--network none --read-only --tmpfs /tmp --memory 256m --cpus 0.5 --pids-limit 64 --cap-drop ALL --security-opt no-new-privileges --user 65534:65534`, zero host mounts). **V0** also executes inside the container.
+- **Shared host kernel (not multi-tenant safe):** Docker containers share the host OS kernel and therefore do **not** provide a multi-tenant security boundary against kernel exploits (`PLAN.md` §11 M4). Untrusted multi-tenant execution requires VM/microVM isolation.
+- **No host `exec`/`eval`:** Host Python never executes generated code; untrusted code execution is disabled unless `--include-sandbox` / `category: sandbox` is explicitly selected with `Executor`.
 
 ## 2. Live Evaluation Sample Size (Tier A, n = 1)
 

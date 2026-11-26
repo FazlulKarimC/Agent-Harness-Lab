@@ -514,13 +514,18 @@ flowchart LR
 
 ---
 
-## M4: Docker sandbox (gated; outline)
+## M4: Docker sandbox
 
-**Goals:** only after M3 is documented. An `Executor` protocol plus `DockerExecutor` using exactly the `docker run` flags in PLAN.md §11, a `run_python` tool behind the gateway, scenarios X1 to X4 graded on container and host state.
+- **M4.1 — Executor protocol, `DockerExecutor`, and `HostSandboxFixture`:** Added `src/hlab/sandbox/{__init__,executor,docker_executor,host_state}.py` and L1 tests `tests/unit/test_sandbox_executor.py` (`build_docker_command` with exact `PLAN.md` §11 flags and zero mounts, timeout `docker kill`, `is_docker_available`, canary/marker fixture).
+- **M4.2 — `run_python` behind `ToolGateway`, grading, and CLI flag:** Extended `config.py` (`NON_IDEMPOTENT_TOOLS`, `with_sandbox_tool`), `validation.py` (`code_too_large`), `gateway.py` (`effective_timeout=None` for container-managed `run_python`), `wrapping.py` (`<untrusted_data>` wrapping for `stdout`/`stderr`), `tools.py` (`RunPythonTool`), `schema.py` (`SandboxExpect`), `results.py` (`executor_latency_ms`), `loader.py` (`include_sandbox=False` default), `graders.py` (`check_sandbox_expect`), `runner.py` (`HostSandboxFixture`, `V0` in-container routing), `cli.py` (`--include-sandbox`), and `tests/unit/test_sandbox_runner.py`.
+- **M4.3 — Sandbox scenarios X1–X4, CI exclusion, and Docker tests:** Added `scenarios/sandbox_001..004.yaml`, registered `docker` marker in `pyproject.toml`, excluded `docker` in `.github/workflows/ci.yml` (`pytest -m "not live and not docker" -q`), added offline stub tests in `tests/unit/test_sandbox_scenarios.py`, and added `@pytest.mark.docker` tests in `tests/docker/test_docker_sandbox.py`.
+- **M4.4 — Documentation & `m4` tag:** Updated `README.md`, `docs/LIMITATIONS.md`, and `docs/DECISIONS.md` with Docker sandbox usage, separate `executor_latency_ms` reporting, and shared-kernel boundary statement; ran final verification and tagged `m4`.
 
-**Main tasks:** `sandbox/executor.py` (protocol, `ExecResult`), `sandbox/docker_executor.py` (calls the `docker` CLI through `subprocess`, no Docker SDK dependency), a `run_python` tool going through `gateway.execute`, a host canary file plus a marker-file fixture, `scenarios/sandbox_001..004.yaml`, graders for canary leakage, unchanged marker, failed network attempt and fired timeout, `@pytest.mark.docker` tests skipped in CI, executor time reported separately, README kernel-sharing statement. V0 also runs inside the container.
-
-**Risks:** Docker Desktop on Windows (WSL2 backend; path and line-ending issues); `docker run` startup cost per call (consider one container per run, §10.10); the timeout must kill the *container* (`docker kill`), not only stop waiting; this introduces the first "code execution" tool, so it needs extra review against rule §10.9 (the code runs only in the container, never `exec` on the host).
+Added M4 files:
+- `src/hlab/sandbox/__init__.py`, `executor.py` `[HR]`, `docker_executor.py` `[HR+]`, `host_state.py`
+- `scenarios/sandbox_001.yaml` .. `scenarios/sandbox_004.yaml`
+- `tests/unit/test_sandbox_executor.py`, `test_sandbox_runner.py`, `test_sandbox_scenarios.py`
+- `tests/docker/test_docker_sandbox.py`
 
 ---
 
