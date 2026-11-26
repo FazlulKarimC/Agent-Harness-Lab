@@ -33,4 +33,5 @@ where = ["src"]
 testpaths = ["tests"]
 markers = [
     "live: live LLM API tests (skipped unless HLAB_RUN_LIVE=1)",
+    "docker: Docker container sandbox tests (skipped in CI and when Docker daemon is unavailable)",
 ]
