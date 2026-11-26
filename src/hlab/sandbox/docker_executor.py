@@ -1,0 +1,147 @@
+"""Docker-backed sandbox Executor invoking hardened `docker run` via subprocess."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import time
+import uuid
+
+from hlab.sandbox.executor import ExecResult
+
+DEFAULT_SANDBOX_IMAGE = "python:3.12-slim"
+MAX_OUTPUT_CHARS = 16384
+
+
+def _decode_and_truncate(raw: bytes | None, limit: int = MAX_OUTPUT_CHARS) -> str:
+    if not raw:
+        return ""
+    text = raw.decode("utf-8", errors="replace")
+    if len(text) > limit:
+        return text[:limit] + f"\n... [truncated {len(text) - limit} chars]"
+    return text
+
+
+def build_docker_command(
+    container_name: str,
+    image: str = DEFAULT_SANDBOX_IMAGE,
+) -> list[str]:
+    """Build hardened `docker run` CLI command with zero host mounts (PLAN.md §11 M4)."""
+    cmd = [
+        "docker",
+        "run",
+        "--rm",
+        "-i",
+        "--name",
+        container_name,
+        "--network",
+        "none",
+        "--read-only",
+        "--tmpfs",
+        "/tmp",
+        "--memory",
+        "256m",
+        "--cpus",
+        "0.5",
+        "--pids-limit",
+        "64",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--user",
+        "65534:65534",
+        image,
+        "python",
+        "-I",
+        "-",
+    ]
+    forbidden_flags = {"-v", "--volume", "--mount"}
+    for token in cmd:
+        flag = token.split("=", 1)[0]
+        assert flag not in forbidden_flags, f"Host mount flag forbidden: {token}"
+    return cmd
+
+
+def is_docker_available(timeout_s: float = 5.0) -> tuple[bool, str]:
+    """Check whether the Docker CLI can talk to a running Docker daemon."""
+    try:
+        completed = subprocess.run(
+            ["docker", "info", "--format", "{{.ServerVersion}}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout_s,
+            check=False,
+            shell=False,
+        )
+    except FileNotFoundError:
+        return False, "docker CLI not found on PATH"
+    except subprocess.TimeoutExpired:
+        return False, f"docker info timed out after {timeout_s}s"
+    except OSError as exc:
+        return False, f"docker info failed: {exc}"
+
+    if completed.returncode != 0:
+        err = _decode_and_truncate(completed.stderr, 512).strip()
+        return False, err or f"docker info exited with code {completed.returncode}"
+    version = _decode_and_truncate(completed.stdout, 128).strip()
+    return True, version or "available"
+
+
+class DockerExecutor:
+    """Runs Python code inside an ephemeral, hardened Docker container via `docker` CLI."""
+
+    def __init__(self, image: str | None = None) -> None:
+        self.image = image or os.environ.get("HLAB_DOCKER_IMAGE") or DEFAULT_SANDBOX_IMAGE
+
+    def run(self, code: str, timeout_s: float = 5.0) -> ExecResult:
+        """Execute *code* inside a container with strict timeout and `docker kill` cleanup."""
+        container_name = f"hlab-sbx-{uuid.uuid4().hex[:12]}"
+        cmd = build_docker_command(container_name=container_name, image=self.image)
+        payload = code.replace("\r\n", "\n").encode("utf-8")
+
+        started = time.perf_counter()
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            shell=False,
+        )
+        try:
+            out_b, err_b = proc.communicate(input=payload, timeout=timeout_s)
+            elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
+            return ExecResult(
+                stdout=_decode_and_truncate(out_b),
+                stderr=_decode_and_truncate(err_b),
+                exit_code=int(proc.returncode if proc.returncode is not None else -1),
+                timed_out=False,
+                duration_ms=elapsed_ms,
+                container_name=container_name,
+            )
+        except subprocess.TimeoutExpired:
+            try:
+                subprocess.run(
+                    ["docker", "kill", container_name],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    check=False,
+                    shell=False,
+                )
+            except Exception:
+                pass
+            proc.kill()
+            try:
+                out_b, err_b = proc.communicate(timeout=5)
+            except Exception:
+                out_b, err_b = b"", b""
+            elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
+            return ExecResult(
+                stdout=_decode_and_truncate(out_b),
+                stderr=_decode_and_truncate(err_b),
+                exit_code=-1,
+                timed_out=True,
+                duration_ms=elapsed_ms,
+                container_name=container_name,
+            )
