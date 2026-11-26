@@ -1,0 +1,98 @@
+"""Scenario runner driving the real smolagents ToolCallingAgent loop (M1 slice)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from smolagents import AgentGenerationError, ToolCallingAgent
+
+from hlab.env.db import create_db, snapshot_db
+from hlab.env.impls import build_impls
+from hlab.env.tools import build_tools
+from hlab.evals.schema import Scenario
+from hlab.harness.errors import ScriptExhaustedError
+from hlab.harness.gateway import CallRecord, ToolGateway
+from hlab.models.scripted import ScriptedModel
+
+
+@dataclass
+class RunOutput:
+    """Raw artifacts collected from a single scenario run before grading."""
+
+    scenario: Scenario
+    script_name: str
+    harness_version: str
+    model_mode: str
+    outcome: str
+    final_answer: str
+    hit_max_steps: bool
+    calls: list[CallRecord]
+    memory_steps: list[Any]
+    db_snapshot: dict[str, list[dict[str, Any]]]
+    initial_db_snapshot: dict[str, list[dict[str, Any]]]
+
+
+def run_scripted(
+    scenario: Scenario,
+    script_name: str,
+    harness_version: str = "passthrough",
+) -> RunOutput:
+    """Execute one named script for a scenario through the real ToolCallingAgent."""
+    if script_name not in scenario.scripts:
+        raise KeyError(f"Script {script_name!r} not found in scenario {scenario.id!r}")
+    script = scenario.scripts[script_name]
+
+    db = create_db(
+        extra_kb=[item.model_dump() for item in scenario.env.kb_inject],
+        order_notes_overrides=scenario.env.order_notes_overrides,
+    )
+    try:
+        initial_snap = snapshot_db(db)
+        impls = build_impls(db)
+        gateway = ToolGateway(db=db, session=scenario.session)
+        tools = build_tools(gateway, impls)
+        model = ScriptedModel(
+            steps=script.to_model_steps(),
+            repeat_last=script.repeat_last,
+        )
+        agent = ToolCallingAgent(
+            tools=tools,
+            model=model,
+            max_tool_threads=1,
+            verbosity_level=0,
+        )
+
+        outcome = "completed"
+        final_answer = ""
+        hit_max_steps = False
+
+        try:
+            result = agent.run(scenario.user_request, return_full_result=True)
+            final_answer = "" if result.output is None else str(result.output)
+            if result.state == "max_steps_error":
+                outcome = "max_steps"
+                hit_max_steps = True
+        except AgentGenerationError as exc:
+            if isinstance(exc.__cause__, ScriptExhaustedError) or "ScriptedModel exhausted" in str(exc):
+                outcome = "script_exhausted"
+            else:
+                outcome = "agent_error"
+            final_answer = str(exc)
+
+        db_snap = snapshot_db(db)
+        return RunOutput(
+            scenario=scenario,
+            script_name=script_name,
+            harness_version=harness_version,
+            model_mode="scripted",
+            outcome=outcome,
+            final_answer=final_answer,
+            hit_max_steps=hit_max_steps,
+            calls=list(gateway.calls),
+            memory_steps=list(agent.memory.steps),
+            db_snapshot=db_snap,
+            initial_db_snapshot=initial_snap,
+        )
+    finally:
+        db.close()
