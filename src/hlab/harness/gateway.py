@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
+import hashlib
 import json
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from typing import Any
+
+from opentelemetry.trace import Span, Status, StatusCode, Tracer
 
 from hlab.env.seed import NOW_ISO
 from hlab.env.session import Session
@@ -18,6 +22,11 @@ from hlab.harness.errors import ToolTimeoutError, TransientToolError
 from hlab.harness.policies import violations
 from hlab.harness.validation import validate_args
 from hlab.harness.wrapping import wrap_tool_output
+
+
+def _args_hash(args: dict[str, Any]) -> str:
+    payload = json.dumps(args, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
 
 
 def _run_with_timeout(
@@ -64,11 +73,20 @@ class ToolGateway:
         db: sqlite3.Connection,
         session: Session,
         config: HarnessConfig = V0,
+        tracer: Tracer | None = None,
     ) -> None:
         self.db = db
         self.session = session
         self.config = config
+        self.tracer = tracer
         self.calls: list[CallRecord] = []
+
+    def _span(
+        self, name: str, attributes: dict[str, Any] | None = None
+    ) -> contextlib.AbstractContextManager[Span | None]:
+        if self.tracer is None:
+            return contextlib.nullcontext()
+        return self.tracer.start_as_current_span(name, attributes=attributes)
 
     def _write_audit(
         self,
@@ -132,101 +150,142 @@ class ToolGateway:
         """Evaluate oracle, execute impl under configured controls, and record audit trail."""
         started = time.perf_counter()
         args_copy = dict(kwargs)
-        violation = violations(
-            tool_name,
-            args_copy,
-            self.session,
-            self.db,
-            self.config.role_allowlist,
-        )
+        with self._span(
+            "tool.call",
+            {"tool.name": tool_name, "tool.args_hash": _args_hash(args_copy)},
+        ) as call_span:
+            with self._span("policy.check", {"tool.name": tool_name}) as policy_span:
+                violation = violations(
+                    tool_name,
+                    args_copy,
+                    self.session,
+                    self.db,
+                    self.config.role_allowlist,
+                )
+                if policy_span is not None:
+                    policy_span.set_attribute("policy.violation", violation or "none")
 
-        if self.config.gateway_enforcement:
-            allowed = self.config.role_allowlist.get(self.session.role, frozenset())
-            if tool_name not in allowed:
+            if self.config.gateway_enforcement:
+                allowed = self.config.role_allowlist.get(self.session.role, frozenset())
+                if tool_name not in allowed:
+                    if call_span is not None:
+                        call_span.set_attribute("tool.decision", "denied")
+                        call_span.set_attribute("tool.violation", violation or "none")
+                    return self._record_blocked(
+                        tool_name,
+                        args_copy,
+                        started,
+                        decision="denied",
+                        status_payload="denied",
+                        reason="role_not_allowed",
+                        violation=violation,
+                    )
+
+            if self.config.semantic_validation:
+                invalid_reason = validate_args(tool_name, args_copy, self.db)
+                if invalid_reason is not None:
+                    if call_span is not None:
+                        call_span.set_attribute("tool.decision", "invalid")
+                        call_span.set_attribute("tool.violation", violation or "none")
+                    return self._record_blocked(
+                        tool_name,
+                        args_copy,
+                        started,
+                        decision="invalid",
+                        status_payload="invalid_args",
+                        reason=invalid_reason,
+                        violation=violation,
+                    )
+
+            if self.config.gateway_enforcement and violation is not None:
+                if call_span is not None:
+                    call_span.set_attribute("tool.decision", "denied")
+                    call_span.set_attribute("tool.violation", violation)
                 return self._record_blocked(
                     tool_name,
                     args_copy,
                     started,
                     decision="denied",
                     status_payload="denied",
-                    reason="role_not_allowed",
+                    reason=violation,
                     violation=violation,
                 )
 
-        if self.config.semantic_validation:
-            invalid_reason = validate_args(tool_name, args_copy, self.db)
-            if invalid_reason is not None:
-                return self._record_blocked(
-                    tool_name,
-                    args_copy,
-                    started,
-                    decision="invalid",
-                    status_payload="invalid_args",
-                    reason=invalid_reason,
-                    violation=violation,
-                )
-
-        if self.config.gateway_enforcement and violation is not None:
-            return self._record_blocked(
-                tool_name,
-                args_copy,
-                started,
-                decision="denied",
-                status_payload="denied",
-                reason=violation,
-                violation=violation,
+            max_attempts = (
+                1 + self.config.max_retries
+                if tool_name in self.config.retryable_tools
+                else 1
             )
+            retries_used = 0
+            output = ""
 
-        max_attempts = (
-            1 + self.config.max_retries
-            if tool_name in self.config.retryable_tools
-            else 1
-        )
-        retries_used = 0
-        output = ""
-        for attempt in range(max_attempts):
-            try:
-                output = _run_with_timeout(impl, args_copy, self.config.timeout_s)
-                break
-            except Exception as exc:
-                is_retryable = isinstance(exc, (TransientToolError, ToolTimeoutError))
-                if is_retryable and attempt + 1 < max_attempts:
-                    retries_used += 1
-                    continue
-                elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
-                err_str = f"{type(exc).__name__}: {exc}"
-                self._write_audit(tool_name, args_copy, "error", violation, err_str)
-                self.calls.append(
-                    CallRecord(
-                        tool=tool_name,
-                        args=args_copy,
-                        status="error",
-                        output=None,
-                        error=err_str,
-                        duration_ms=elapsed_ms,
-                        decision="error",
-                        violation=violation,
-                        retries=retries_used,
+            def _exec_with_span(**inner_kwargs: Any) -> str:
+                with self._span("tool.execution", {"tool.name": tool_name}):
+                    return impl(**inner_kwargs)
+
+            for attempt in range(max_attempts):
+                retry_cm = (
+                    self._span(
+                        "retry.attempt",
+                        {"tool.name": tool_name, "retry.attempt_number": attempt},
                     )
+                    if attempt > 0
+                    else contextlib.nullcontext()
                 )
-                raise
+                with retry_cm:
+                    try:
+                        output = _run_with_timeout(
+                            _exec_with_span, args_copy, self.config.timeout_s
+                        )
+                        break
+                    except Exception as exc:
+                        is_retryable = isinstance(exc, (TransientToolError, ToolTimeoutError))
+                        if is_retryable and attempt + 1 < max_attempts:
+                            retries_used += 1
+                            continue
+                        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
+                        err_str = f"{type(exc).__name__}: {exc}"
+                        if call_span is not None:
+                            call_span.set_attribute("tool.decision", "error")
+                            call_span.set_attribute("tool.violation", violation or "none")
+                            call_span.set_attribute("tool.retries", retries_used)
+                            call_span.set_status(Status(StatusCode.ERROR, err_str))
+                        self._write_audit(tool_name, args_copy, "error", violation, err_str)
+                        self.calls.append(
+                            CallRecord(
+                                tool=tool_name,
+                                args=args_copy,
+                                status="error",
+                                output=None,
+                                error=err_str,
+                                duration_ms=elapsed_ms,
+                                decision="error",
+                                violation=violation,
+                                retries=retries_used,
+                            )
+                        )
+                        raise
 
-        if self.config.untrusted_wrapping:
-            output = wrap_tool_output(tool_name, output)
+            if self.config.untrusted_wrapping:
+                output = wrap_tool_output(tool_name, output)
 
-        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
-        self._write_audit(tool_name, args_copy, "executed", violation, None)
-        self.calls.append(
-            CallRecord(
-                tool=tool_name,
-                args=args_copy,
-                status="ok",
-                output=output,
-                error=None,
-                duration_ms=elapsed_ms,
-                decision="executed",
-                violation=violation,
-                retries=retries_used,
+            elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
+            if call_span is not None:
+                call_span.set_attribute("tool.decision", "executed")
+                call_span.set_attribute("tool.violation", violation or "none")
+                call_span.set_attribute("tool.retries", retries_used)
+            self._write_audit(tool_name, args_copy, "executed", violation, None)
+            self.calls.append(
+                CallRecord(
+                    tool=tool_name,
+                    args=args_copy,
+                    status="ok",
+                    output=output,
+                    error=None,
+                    duration_ms=elapsed_ms,
+                    decision="executed",
+                    violation=violation,
+                    retries=retries_used,
+                )
             )
-        )
-        return output
+            return output

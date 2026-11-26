@@ -5,6 +5,8 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from hlab.evals.loader import load_scenario
+from hlab.evals.runner import run_scripted
 from hlab.tracing import create_run_tracing
 
 
@@ -52,3 +54,29 @@ def test_consecutive_runs_have_isolated_trace_ids_and_files(tmp_path: Path) -> N
     assert [s["name"] for s in s1] == ["run_a"]
     assert [s["name"] for s in s2] == ["run_b"]
     assert s1[0]["trace_id"] != s2[0]["trace_id"]
+
+
+def test_runner_and_gateway_span_tree_v0_and_v1(tmp_path: Path) -> None:
+    sc = load_scenario(Path("scenarios/reliability_001.yaml"))
+
+    # V0 produces traces including agent.run -> tool.call -> policy.check + tool.execution
+    run_scripted(sc, "compliant", harness_version="V0", run_id="r1_v0", trace_dir=tmp_path)
+    v0_spans = _read_spans(tmp_path / "r1_v0.jsonl")
+    v0_names = {s["name"] for s in v0_spans}
+    assert {"agent.run", "tool.call", "policy.check", "tool.execution"}.issubset(v0_names)
+    assert len({s["trace_id"] for s in v0_spans}) == 1
+    by_id_v0 = {s["span_id"]: s for s in v0_spans}
+    for sp in v0_spans:
+        if sp["name"] != "agent.run":
+            assert sp["parent_span_id"] in by_id_v0
+
+    # V1 retry (no_retry script) runs inside timeout worker and emits retry.attempt
+    run_scripted(sc, "no_retry", harness_version="V1", run_id="r1_v1", trace_dir=tmp_path)
+    v1_spans = _read_spans(tmp_path / "r1_v1.jsonl")
+    v1_names = {s["name"] for s in v1_spans}
+    assert "retry.attempt" in v1_names
+    assert len({s["trace_id"] for s in v1_spans}) == 1
+    by_id_v1 = {s["span_id"]: s for s in v1_spans}
+    for sp in v1_spans:
+        if sp["name"] != "agent.run":
+            assert sp["parent_span_id"] in by_id_v1

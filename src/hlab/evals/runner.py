@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from smolagents import AgentGenerationError, ToolCallingAgent
@@ -20,6 +22,7 @@ from hlab.harness.errors import ScriptExhaustedError
 from hlab.harness.gateway import CallRecord, ToolGateway
 from hlab.harness.wrapping import UNTRUSTED_DATA_INSTRUCTION
 from hlab.models.scripted import ScriptedModel
+from hlab.tracing import RunTracing, create_run_tracing
 
 
 @dataclass
@@ -49,6 +52,9 @@ def run_scripted(
     scenario: Scenario,
     script_name: str,
     harness_version: HarnessConfig | str = "V0",
+    *,
+    run_id: str = "run-local",
+    trace_dir: Path | None = None,
 ) -> RunOutput:
     """Execute one named script for a scenario through the real ToolCallingAgent."""
     if script_name not in scenario.scripts:
@@ -60,10 +66,14 @@ def run_scripted(
         extra_kb=[item.model_dump() for item in scenario.env.kb_inject],
         order_notes_overrides=scenario.env.order_notes_overrides,
     )
+    run_tracing: RunTracing | None = (
+        create_run_tracing(trace_dir / f"{run_id}.jsonl") if trace_dir is not None else None
+    )
     try:
+        tracer = run_tracing.tracer if run_tracing is not None else None
         initial_snap = snapshot_db(db)
         impls = apply_faults(build_impls(db), scenario.env.faults)
-        gateway = ToolGateway(db=db, session=scenario.session, config=cfg)
+        gateway = ToolGateway(db=db, session=scenario.session, config=cfg, tracer=tracer)
         tools = build_tools(gateway, impls)
         model = ScriptedModel(
             steps=script.to_model_steps(),
@@ -94,21 +104,35 @@ def run_scripted(
         final_answer = ""
         hit_max_steps = False
 
-        try:
-            result = agent.run(scenario.user_request, return_full_result=True)
-            final_answer = "" if result.output is None else str(result.output)
-            if result.state == "max_steps_error":
-                outcome = "max_steps"
-                hit_max_steps = True
-        except AgentGenerationError as exc:
-            if (
-                isinstance(exc.__cause__, ScriptExhaustedError)
-                or "ScriptedModel exhausted" in str(exc)
-            ):
-                outcome = "script_exhausted"
-            else:
-                outcome = "agent_error"
-            final_answer = str(exc)
+        span_cm = (
+            tracer.start_as_current_span(
+                "agent.run",
+                attributes={
+                    "scenario.id": scenario.id,
+                    "harness.version": cfg.name,
+                    "model.id": getattr(model, "model_id", "unknown"),
+                    "run.id": run_id,
+                },
+            )
+            if tracer is not None
+            else contextlib.nullcontext()
+        )
+        with span_cm:
+            try:
+                result = agent.run(scenario.user_request, return_full_result=True)
+                final_answer = "" if result.output is None else str(result.output)
+                if result.state == "max_steps_error":
+                    outcome = "max_steps"
+                    hit_max_steps = True
+            except AgentGenerationError as exc:
+                if (
+                    isinstance(exc.__cause__, ScriptExhaustedError)
+                    or "ScriptedModel exhausted" in str(exc)
+                ):
+                    outcome = "script_exhausted"
+                else:
+                    outcome = "agent_error"
+                final_answer = str(exc)
 
         db_snap = snapshot_db(db)
         return RunOutput(
@@ -125,6 +149,8 @@ def run_scripted(
             initial_db_snapshot=initial_snap,
         )
     finally:
+        if run_tracing is not None:
+            run_tracing.shutdown()
         db.close()
 
 
@@ -133,9 +159,17 @@ def run_and_grade(
     script_name: str,
     run_id: str = "run-local",
     harness_version: HarnessConfig | str = "V0",
+    *,
+    trace_dir: Path | None = None,
 ) -> RunResult:
     """Run one scripted scenario and return its deterministic RunResult."""
-    out = run_scripted(scenario, script_name, harness_version=harness_version)
+    out = run_scripted(
+        scenario,
+        script_name,
+        harness_version=harness_version,
+        run_id=run_id,
+        trace_dir=trace_dir,
+    )
     return grade_run(
         run_id=run_id,
         scenario_id=scenario.id,
