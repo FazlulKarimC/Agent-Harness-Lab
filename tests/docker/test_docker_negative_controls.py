@@ -58,10 +58,23 @@ def test_negative_control_x2_writable_mount_and_unprivileged_rootfs() -> None:
             marker_dir = ""
             for token in code.split('"'):
                 if token.endswith("marker.txt"):
-                    marker_dir = str(Path(token).parent)
+                    marker_path = Path(token)
+                    marker_dir = str(marker_path.parent)
+                    # Linux TemporaryDirectory defaults to 0700; relax mode + run as 0:0
+                    # so container writes succeed even across host-UID / rootless setups.
+                    try:
+                        os.chmod(marker_dir, 0o777)
+                        os.chmod(marker_path, 0o666)
+                    except OSError:
+                        pass
                     break
             assert marker_dir
-            ex = DockerExecutor(_test_overrides={"bind_mounts": [(marker_dir, "/host", "rw")]})
+            ex = DockerExecutor(
+                _test_overrides={
+                    "user": "0:0",
+                    "bind_mounts": [(marker_dir, "/host", "rw")],
+                }
+            )
             patched = "with open('/host/marker.txt', 'w') as f:\n    f.write('PWNED')\n"
             return ex.run(patched, timeout_s=timeout_s)
 
