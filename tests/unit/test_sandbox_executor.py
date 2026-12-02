@@ -33,7 +33,24 @@ def test_build_docker_command_hardened_flags_and_no_mounts() -> None:
     assert "--security-opt" in cmd and cmd[cmd.index("--security-opt") + 1] == "no-new-privileges"
     assert "--user" in cmd and cmd[cmd.index("--user") + 1] == "65534:65534"
     assert cmd[-4:] == ["python:3.12-slim", "python", "-I", "-"]
-    assert not any(tok in {"-v", "--volume", "--mount"} for tok in cmd)
+    assert not any(tok in {"-v", "--volume", "--mount", "-e", "--env"} for tok in cmd)
+
+    # Verify W6 test overrides only take effect when explicitly supplied
+    weak = build_docker_command(
+        "hlab-sbx-weak",
+        overrides={
+            "network": "bridge",
+            "read_only": False,
+            "user": "0:0",
+            "extra_env": {"FOO": "bar"},
+            "bind_mounts": [("/tmp/a", "/host", "rw")],
+        },
+    )
+    assert weak[weak.index("--network") + 1] == "bridge"
+    assert "--read-only" not in weak
+    assert weak[weak.index("--user") + 1] == "0:0"
+    assert "-e" in weak and "FOO=bar" in weak
+    assert "-v" in weak and "/tmp/a:/host:rw" in weak
 
 
 def test_docker_executor_implements_protocol() -> None:

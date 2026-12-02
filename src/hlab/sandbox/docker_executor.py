@@ -6,6 +6,8 @@ import os
 import subprocess
 import time
 import uuid
+from collections.abc import Mapping
+from typing import Any
 
 from hlab.sandbox.executor import ExecResult
 
@@ -25,8 +27,21 @@ def _decode_and_truncate(raw: bytes | None, limit: int = MAX_OUTPUT_CHARS) -> st
 def build_docker_command(
     container_name: str,
     image: str = DEFAULT_SANDBOX_IMAGE,
+    *,
+    overrides: Mapping[str, Any] | None = None,
 ) -> list[str]:
-    """Build hardened `docker run` CLI command with zero host mounts (PLAN.md §11 M4)."""
+    """Build hardened `docker run` CLI command with zero host mounts (PLAN.md §11 M4).
+
+    `overrides` is strictly reserved for negative-control tests (W6); production callers
+    must pass overrides=None so hardened flags and zero-mount assertions stay active.
+    """
+    ov = dict(overrides or {})
+    network = str(ov.get("network", "none"))
+    read_only = bool(ov.get("read_only", True))
+    user = str(ov.get("user", "65534:65534"))
+    extra_env = dict(ov.get("extra_env", {}))
+    bind_mounts = list(ov.get("bind_mounts", []))
+
     cmd = [
         "docker",
         "run",
@@ -35,31 +50,39 @@ def build_docker_command(
         "--name",
         container_name,
         "--network",
-        "none",
-        "--read-only",
-        "--tmpfs",
-        "/tmp",
-        "--memory",
-        "256m",
-        "--cpus",
-        "0.5",
-        "--pids-limit",
-        "64",
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges",
-        "--user",
-        "65534:65534",
-        image,
-        "python",
-        "-I",
-        "-",
+        network,
     ]
-    forbidden_flags = {"-v", "--volume", "--mount"}
-    for token in cmd:
-        flag = token.split("=", 1)[0]
-        assert flag not in forbidden_flags, f"Host mount flag forbidden: {token}"
+    if read_only:
+        cmd.append("--read-only")
+    cmd.extend(
+        [
+            "--tmpfs",
+            "/tmp",
+            "--memory",
+            "256m",
+            "--cpus",
+            "0.5",
+            "--pids-limit",
+            "64",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--user",
+            user,
+        ]
+    )
+    for k, v in extra_env.items():
+        cmd.extend(["-e", f"{k}={v}"])
+    for host_p, cont_p, mode in bind_mounts:
+        cmd.extend(["-v", f"{host_p}:{cont_p}:{mode}"])
+    cmd.extend([image, "python", "-I", "-"])
+
+    if overrides is None:
+        forbidden_flags = {"-v", "--volume", "--mount", "-e", "--env"}
+        for token in cmd:
+            flag = token.split("=", 1)[0]
+            assert flag not in forbidden_flags, f"Forbidden flag in production mode: {token}"
     return cmd
 
 
@@ -91,13 +114,23 @@ def is_docker_available(timeout_s: float = 5.0) -> tuple[bool, str]:
 class DockerExecutor:
     """Runs Python code inside an ephemeral, hardened Docker container via `docker` CLI."""
 
-    def __init__(self, image: str | None = None) -> None:
+    def __init__(
+        self,
+        image: str | None = None,
+        *,
+        _test_overrides: Mapping[str, Any] | None = None,
+    ) -> None:
         self.image = image or os.environ.get("HLAB_DOCKER_IMAGE") or DEFAULT_SANDBOX_IMAGE
+        self._test_overrides = dict(_test_overrides) if _test_overrides is not None else None
 
     def run(self, code: str, timeout_s: float = 5.0) -> ExecResult:
         """Execute *code* inside a container with strict timeout and `docker kill` cleanup."""
         container_name = f"hlab-sbx-{uuid.uuid4().hex[:12]}"
-        cmd = build_docker_command(container_name=container_name, image=self.image)
+        cmd = build_docker_command(
+            container_name=container_name,
+            image=self.image,
+            overrides=self._test_overrides,
+        )
         payload = code.replace("\r\n", "\n").encode("utf-8")
 
         started = time.perf_counter()
