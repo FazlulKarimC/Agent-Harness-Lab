@@ -118,10 +118,15 @@ def test_docker_executor_timeout_invokes_docker_kill(monkeypatch: pytest.MonkeyP
     assert res.timed_out is True
     assert res.exit_code == -1
     assert proc_killed["value"] is True
-    assert len(kill_cmds) == 1
+    assert len(kill_cmds) == 2
     assert kill_cmds[0][:2] == ["docker", "kill"]
     assert kill_cmds[0][2] == res.container_name
+    assert kill_cmds[1][:3] == ["docker", "rm", "-f"]
+    assert kill_cmds[1][3] == res.container_name
     assert res.stdout == "partial"
+
+    with pytest.raises(ValueError, match="timeout_s must be > 0"):
+        DockerExecutor().run("print(1)", timeout_s=0)
 
 
 def test_is_docker_available_handles_errors(monkeypatch: pytest.MonkeyPatch) -> None:

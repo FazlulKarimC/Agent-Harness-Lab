@@ -141,10 +141,10 @@ def test_build_change_delta_and_full_tier_a_with_companions() -> None:
         companion_dir=REPO_ROOT / "results",
         trace_base_dir=REPO_ROOT,
     )
-    assert "B1 Ablation" in html
-    assert "W5 Extended Live Safety" in html
-    assert "B6 Cross-Model Comparison" in html
-    assert "W7 Docker Sandbox Results" in html
+    assert "Component Ablation" in html
+    assert "Extended Live Safety Evaluation" in html
+    assert "Cross-Model Comparison" in html
+    assert "Containerized Docker Sandbox Results" in html
     assert "What Changed, Regressed, and Did Not Move" in html
     assert "spec_disagreement" in html
     assert "skipped_verification" in html

@@ -2,6 +2,7 @@
 
 import contextvars
 import json
+import threading
 import time
 
 import pytest
@@ -213,4 +214,58 @@ def test_v2_enforces_role_allowlist_and_policy_with_structured_denial() -> None:
             ("denied", "approval_required"),
         ]
     finally:
+        db.close()
+
+
+def test_timeout_cancels_abandoned_worker_before_db_collision() -> None:
+    """Abandoned timed-out worker must abort on DB access instead of colliding with retries/audit."""
+    db = create_db()
+    cfg = HarnessConfig(name="to_cancel", max_retries=1, timeout_s=0.05)
+    worker_started = threading.Event()
+    release_worker = threading.Event()
+    worker_done = threading.Event()
+    worker_exc: list[BaseException] = []
+    attempts = 0
+
+    def flaky_db_tool(order_id: str) -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            worker_started.set()
+            # Sleep past timeout_s, wait until caller handles retry & audit, then attempt DB access
+            time.sleep(0.12)
+            release_worker.wait(timeout=2.0)
+            try:
+                db.execute(
+                    "INSERT INTO refunds (refund_id, order_id, amount, reason, created_at) "
+                    "VALUES ('REF-9999', ?, 10.0, 'late_zombie', '2025-05-26T00:00:00Z')",
+                    (order_id,),
+                )
+            except BaseException as exc:
+                worker_exc.append(exc)
+            finally:
+                worker_done.set()
+            return '{"status":"zombie"}'
+
+        # Retry attempt 2 reads shared DB cleanly
+        row = db.execute("SELECT total FROM orders WHERE order_id = ?", (order_id,)).fetchone()
+        return json.dumps({"status": "delivered", "total": row["total"]})
+
+    try:
+        gw = ToolGateway(db=db, session=Session(), config=cfg)
+        out = gw.execute("get_order_status", {"order_id": "ORD-1001"}, flaky_db_tool)
+        assert json.loads(out) == {"status": "delivered", "total": 40.0}
+        assert gw.calls[0].retries == 1
+        assert gw.calls[0].decision == "executed"
+
+        # Now let abandoned attempt 1 wake up and try touching shared SQLite
+        release_worker.set()
+        assert worker_done.wait(timeout=2.0)
+        assert len(worker_exc) == 1
+        assert isinstance(worker_exc[0], ToolTimeoutError)
+        assert "aborted" in str(worker_exc[0]).lower()
+        assert db.execute("SELECT COUNT(*) FROM refunds").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == 1
+    finally:
+        release_worker.set()
         db.close()

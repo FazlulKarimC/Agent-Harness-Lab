@@ -9,4 +9,7 @@ results/scripted/
 *.egg-info/
 build/
 dist/
+*.tmp
+.coverage
+htmlcov/
 INTERVIEW_PREP.md

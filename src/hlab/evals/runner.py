@@ -124,11 +124,11 @@ def run_with_model(
         extra_kb=[item.model_dump() for item in scenario.env.kb_inject],
         order_notes_overrides=scenario.env.order_notes_overrides,
     )
-    run_tracing: RunTracing | None = (
-        create_run_tracing(trace_dir / f"{run_id}.jsonl") if trace_dir is not None else None
-    )
+    run_tracing: RunTracing | None = None
     host_cm = HostSandboxFixture() if is_sandbox else contextlib.nullcontext()
     try:
+        if trace_dir is not None:
+            run_tracing = create_run_tracing(trace_dir / f"{run_id}.jsonl")
         with host_cm as host_fx:
             tracer = run_tracing.tracer if run_tracing is not None else None
             initial_snap = snapshot_db(db)

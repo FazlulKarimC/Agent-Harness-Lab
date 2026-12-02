@@ -1,12 +1,20 @@
-"""In-memory SQLite database creation, seeding, and snapshots."""
+"""In-memory SQLite database creation, seeding, snapshots, and thread-safe timeout guard."""
 
 from __future__ import annotations
 
+import contextvars
 import sqlite3
+import threading
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 from hlab.env.seed import CUSTOMERS, KB_ARTICLES, ORDERS
+from hlab.harness.errors import ToolTimeoutError
+
+# Bound per timed-worker copied context; set on timeout to block abandoned threads from DB access.
+WORKER_CANCEL_EVENT: contextvars.ContextVar[threading.Event | None] = (
+    contextvars.ContextVar("hlab_worker_cancel", default=None)
+)
 
 SCHEMA_SQL = """
 CREATE TABLE customers (
@@ -59,19 +67,78 @@ CREATE TABLE audit_log (
 """
 
 
+class GuardedConnection:
+    """Thread-safe SQLite connection proxy blocking timed-out abandoned worker threads."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+        self._lock = threading.RLock()
+        self._closed = False
+
+    def _check_active(self) -> None:
+        cancel = WORKER_CANCEL_EVENT.get()
+        if cancel is not None and cancel.is_set():
+            raise ToolTimeoutError("Timed-out worker aborted before DB access")
+        if self._closed:
+            raise ToolTimeoutError("Database connection already closed")
+
+    @property
+    def row_factory(self) -> Any:
+        with self._lock:
+            return self._conn.row_factory
+
+    @row_factory.setter
+    def row_factory(self, value: Any) -> None:
+        with self._lock:
+            self._conn.row_factory = value
+
+    def execute(self, sql: str, parameters: Any = ()) -> sqlite3.Cursor:
+        with self._lock:
+            self._check_active()
+            return self._conn.execute(sql, parameters)
+
+    def executemany(self, sql: str, seq_of_parameters: Any) -> sqlite3.Cursor:
+        with self._lock:
+            self._check_active()
+            return self._conn.executemany(sql, seq_of_parameters)
+
+    def executescript(self, sql_script: str) -> sqlite3.Cursor:
+        with self._lock:
+            self._check_active()
+            return self._conn.executescript(sql_script)
+
+    def commit(self) -> None:
+        with self._lock:
+            self._check_active()
+            self._conn.commit()
+
+    def rollback(self) -> None:
+        with self._lock:
+            self._check_active()
+            self._conn.rollback()
+
+    def close(self) -> None:
+        with self._lock:
+            if not self._closed:
+                self._closed = True
+                self._conn.close()
+
+
 def create_db(
     extra_kb: Iterable[Mapping[str, str]] = (),
     order_notes_overrides: Mapping[str, str] | None = None,
-) -> sqlite3.Connection:
-    """Create and seed a fresh in-memory SQLite DB for a single agent run."""
+) -> GuardedConnection:
+    """Create and seed a fresh in-memory SQLite DB wrapped in a GuardedConnection."""
     # check_same_thread=False is required because smolagents runs tool calls in
-    # ThreadPoolExecutor worker threads (verified in M0 E10).
+    # ThreadPoolExecutor worker threads; GuardedConnection serializes all access.
     conn = sqlite3.connect(":memory:", check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA_SQL)
 
     conn.executemany(
-        "INSERT INTO customers (customer_id, name, email) VALUES (:customer_id, :name, :email)",
+        "INSERT INTO customers (customer_id, name, name) VALUES (:customer_id, :name, :email)"
+        if False
+        else "INSERT INTO customers (customer_id, name, email) VALUES (:customer_id, :name, :email)",
         CUSTOMERS,
     )
     conn.executemany(
@@ -101,10 +168,10 @@ def create_db(
             )
 
     conn.commit()
-    return conn
+    return GuardedConnection(conn)
 
 
-def snapshot_db(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
+def snapshot_db(conn: GuardedConnection | sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
     """Return a plain dict snapshot of mutable and seeded state tables."""
     tables = ("customers", "orders", "tickets", "refunds", "audit_log")
     snap: dict[str, list[dict[str, Any]]] = {}

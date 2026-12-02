@@ -124,7 +124,9 @@ class DockerExecutor:
         self._test_overrides = dict(_test_overrides) if _test_overrides is not None else None
 
     def run(self, code: str, timeout_s: float = 5.0) -> ExecResult:
-        """Execute *code* inside a container with strict timeout and `docker kill` cleanup."""
+        """Execute *code* inside a container with strict timeout, `docker kill`, and `rm -f` cleanup."""
+        if timeout_s <= 0:
+            raise ValueError(f"timeout_s must be > 0, got {timeout_s}")
         container_name = f"hlab-sbx-{uuid.uuid4().hex[:12]}"
         cmd = build_docker_command(
             container_name=container_name,
@@ -153,17 +155,21 @@ class DockerExecutor:
                 container_name=container_name,
             )
         except subprocess.TimeoutExpired:
-            try:
-                subprocess.run(
-                    ["docker", "kill", container_name],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=10,
-                    check=False,
-                    shell=False,
-                )
-            except Exception:
-                pass
+            for cleanup_cmd in (
+                ["docker", "kill", container_name],
+                ["docker", "rm", "-f", container_name],
+            ):
+                try:
+                    subprocess.run(
+                        cleanup_cmd,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=10,
+                        check=False,
+                        shell=False,
+                    )
+                except Exception:
+                    pass
             proc.kill()
             try:
                 out_b, err_b = proc.communicate(timeout=5)
@@ -178,3 +184,11 @@ class DockerExecutor:
                 duration_ms=elapsed_ms,
                 container_name=container_name,
             )
+        finally:
+            for stream_name in ("stdin", "stdout", "stderr"):
+                stream = getattr(proc, stream_name, None)
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass

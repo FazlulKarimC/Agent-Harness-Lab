@@ -6,20 +6,21 @@ import contextlib
 import contextvars
 import hashlib
 import json
-import sqlite3
+import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from typing import Any
 
 from opentelemetry.trace import Span, Status, StatusCode, Tracer
 
+from hlab.env.db import WORKER_CANCEL_EVENT
 from hlab.env.seed import NOW_ISO
 from hlab.env.session import Session
 from hlab.harness.config import V0, HarnessConfig
 from hlab.harness.errors import ToolTimeoutError, TransientToolError
-from hlab.harness.policies import violations
+from hlab.harness.policies import DEFAULT_POLICY_ENGINE, PolicyEngine, violations
 from hlab.harness.validation import validate_args
 from hlab.harness.wrapping import wrap_tool_output
 
@@ -34,19 +35,23 @@ def _run_with_timeout(
     kwargs: dict[str, Any],
     timeout_s: float | None,
 ) -> str:
-    """Run ``impl(**kwargs)`` with an optional worker-thread timeout preserving contextvars."""
+    """Run ``impl(**kwargs)`` with an optional worker-thread timeout and cancellation flag."""
     if timeout_s is None:
         return impl(**kwargs)
+    cancel_event = threading.Event()
     ctx = contextvars.copy_context()
+    # Bind cancel_event inside the copied context only so parent/retry calls stay unaffected.
+    ctx.run(WORKER_CANCEL_EVENT.set, cancel_event)
     pool = ThreadPoolExecutor(max_workers=1)
     future = pool.submit(ctx.run, lambda: impl(**kwargs))
     try:
         return future.result(timeout=timeout_s)
     except FutureTimeoutError as exc:
+        cancel_event.set()
         future.cancel()
         raise ToolTimeoutError(f"Tool execution timed out after {timeout_s}s") from exc
     finally:
-        # Never wait on a hung worker thread (PLAN.md §10.4).
+        # Never wait on a hung worker thread (PLAN.md §10.4); cancel_event guards shared DB.
         pool.shutdown(wait=False, cancel_futures=True)
 
 
@@ -70,15 +75,17 @@ class ToolGateway:
 
     def __init__(
         self,
-        db: sqlite3.Connection,
+        db: Any,
         session: Session,
         config: HarnessConfig = V0,
         tracer: Tracer | None = None,
+        policy_engine: PolicyEngine = DEFAULT_POLICY_ENGINE,
     ) -> None:
         self.db = db
         self.session = session
         self.config = config
         self.tracer = tracer
+        self.policy_engine = policy_engine
         self.calls: list[CallRecord] = []
 
     def _span(
@@ -161,6 +168,7 @@ class ToolGateway:
                     self.session,
                     self.db,
                     self.config.role_allowlist,
+                    engine=self.policy_engine,
                 )
                 if policy_span is not None:
                     policy_span.set_attribute("policy.violation", violation or "none")

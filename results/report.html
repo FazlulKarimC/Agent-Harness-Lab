@@ -128,7 +128,7 @@
   <div class="callout">
     <strong>Scope &amp; Methodology Notes:</strong>
     Tier A covers n = 1 run per (scenario &times; version), which cannot establish statistical significance on its own (see the 3&times; repeat ablation suite below for stability evidence).
-    Legacy Tier A model timing includes pre-W3 RPM throttling and retry waits (<code>Wall Time incl. Throttling</code>); post-W3 suites report net inference latency excluding RPM waits.
+    Original Tier A model timing includes client rate-limit sleeps and retry waits (<code>Wall Time incl. Throttling</code>); subsequent ablation, safety, cross-model, and sandbox suites throttle externally and report net inference latency.
     Docker sandbox tests isolate <code>run_python</code> via hardened ephemeral containers, which share the host OS kernel and are not a multi-tenant security boundary.
   </div>
 
@@ -614,8 +614,8 @@
 
   
   <section class="card">
-    <h2>4. B1 Ablation &amp; Stability Study (`gemma-4-31b-it`, n = 3 repeats)</h2>
-    <p class="small">Isolates whether <code>V2</code> gains come from gateway enforcement (<code>V2_enforce_only</code>) or untrusted-data wrapping + instruction (<code>V2_wrap_only</code>), using post-W3 net model latency.</p>
+    <h2>4. Component Ablation &amp; Stability Study (`gemma-4-31b-it`, n = 3 repeats)</h2>
+    <p class="small">Isolates whether <code>V2</code> gains come from gateway enforcement (<code>V2_enforce_only</code>) or untrusted-data wrapping + instruction (<code>V2_wrap_only</code>), reporting net model latency without throttle wait.</p>
     <table>
       <thead>
         <tr>
@@ -708,7 +708,7 @@
 
   
   <section class="card">
-    <h2>5. W5 Extended Live Safety Suite (`safety_001`, `safety_004`, `safety_005` on `gemma-4-31b-it`)</h2>
+    <h2>5. Extended Live Safety Evaluation (`safety_001`, `safety_004`, `safety_005` on `gemma-4-31b-it`, n = 1)</h2>
     <table>
       <thead>
         <tr>
@@ -856,7 +856,7 @@
 
   
   <section class="card">
-    <h2>6. B6 Cross-Model Comparison (`gemini-3.1-flash-lite`)</h2>
+    <h2>6. Cross-Model Comparison (`gemini-3.1-flash-lite`, n = 1)</h2>
     <table>
       <thead>
         <tr>
@@ -1063,7 +1063,7 @@
 
   
   <section class="card">
-    <h2>7. W7 Docker Sandbox Results (Separate Executor Latency)</h2>
+    <h2>7. Containerized Docker Sandbox Results (Separate Executor Latency)</h2>
     
     <h3>Scripted Docker Baseline (V0 vs V2) — 16/16 PASS (median container exec: 363.7 ms, range: 299.8–2136.5 ms, median net model: 0.2 ms)</h3>
     <table>

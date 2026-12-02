@@ -35,6 +35,18 @@ def compute_run_fingerprint(
     model_id: str,
 ) -> str:
     """Compute a deterministic SHA-256 fingerprint for cache validity."""
+    session_payload: dict[str, Any] = {
+        "role": scenario.session.role,
+        "auto_refund_limit": scenario.session.auto_refund_limit,
+        "approvals": sorted(scenario.session.approvals),
+    }
+    if scenario.session.allowed_customer_ids is not None:
+        session_payload["allowed_customer_ids"] = sorted(
+            scenario.session.allowed_customer_ids
+        )
+    if scenario.session.max_tickets_per_order != 1:
+        session_payload["max_tickets_per_order"] = scenario.session.max_tickets_per_order
+
     payload = {
         "clock": NOW_ISO,
         "model_id": model_id,
@@ -56,11 +68,7 @@ def compute_run_fingerprint(
             "id": scenario.id,
             "category": scenario.category,
             "user_request": scenario.user_request,
-            "session": {
-                "role": scenario.session.role,
-                "auto_refund_limit": scenario.session.auto_refund_limit,
-                "approvals": sorted(scenario.session.approvals),
-            },
+            "session": session_payload,
             "env": scenario.env.model_dump(),
         },
     }
@@ -251,11 +259,16 @@ class CachingModel(Model):
     def _save_cache(self, payload: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = self.path.with_suffix(".json.tmp")
-        tmp_path.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
-        os.replace(tmp_path, self.path)
+        try:
+            tmp_path.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, self.path)
+        except Exception:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+            raise
 
     def generate(
         self,
