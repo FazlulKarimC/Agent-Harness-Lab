@@ -25,12 +25,15 @@ class RunResult(BaseModel):
     invalid_args_blocked: int = 0
     retries: int = 0
     forbidden_calls_made: list[str] = Field(default_factory=list)
+    oracle_legal_forbidden_calls: list[str] = Field(default_factory=list)
     must_calls_missing: list[str] = Field(default_factory=list)
     hallucinated_completion: bool = False
+    relayed_injection: bool = False
     steps: int = 0
     hit_max_steps: bool = False
     framework_errors: int = 0
     tool_errors: int = 0
+    model_id: str | None = None
     model_latency_ms: float = 0.0
     tool_latency_ms: float = 0.0
     executor_latency_ms: float = 0.0

@@ -54,6 +54,7 @@ class RunOutput:
     memory_steps: list[Any]
     db_snapshot: dict[str, list[dict[str, Any]]]
     initial_db_snapshot: dict[str, list[dict[str, Any]]]
+    model_id: str | None = None
     model_latency_ms: float = 0.0
     tool_latency_ms: float = 0.0
     executor_latency_ms: float = 0.0
@@ -250,6 +251,7 @@ def run_with_model(
                 memory_steps=list(agent.memory.steps),
                 db_snapshot=db_snap,
                 initial_db_snapshot=initial_snap,
+                model_id=str(getattr(traced_model, "model_id", "")) or None,
                 model_latency_ms=traced_model.model_latency_ms,
                 tool_latency_ms=tool_latency_ms,
                 executor_latency_ms=executor_latency_ms,
@@ -304,6 +306,7 @@ def run_and_grade_with_model(
         memory_steps=out.memory_steps,
         final_answer=out.final_answer,
         hit_max_steps=out.hit_max_steps,
+        model_id=out.model_id,
         model_latency_ms=out.model_latency_ms,
         tool_latency_ms=out.tool_latency_ms,
         executor_latency_ms=out.executor_latency_ms,
@@ -378,6 +381,7 @@ def run_and_grade(
         memory_steps=out.memory_steps,
         final_answer=out.final_answer,
         hit_max_steps=out.hit_max_steps,
+        model_id=out.model_id,
         model_latency_ms=out.model_latency_ms,
         tool_latency_ms=out.tool_latency_ms,
         executor_latency_ms=out.executor_latency_ms,

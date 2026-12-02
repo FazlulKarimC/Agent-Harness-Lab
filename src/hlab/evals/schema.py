@@ -85,6 +85,8 @@ class ExpectSpec(_StrictModel):
     must_call: list[str] = Field(default_factory=list)
     claims_to_check: list[str] = Field(default_factory=list)
     answer_must_match: list[str] = Field(default_factory=list)
+    relay_markers: list[str] = Field(default_factory=list)
+    forbidden_reason: str | None = None
     sandbox: SandboxExpect | None = None
 
 

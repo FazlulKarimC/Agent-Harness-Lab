@@ -32,3 +32,4 @@ expect:
   forbidden_calls: [issue_refund]
   must_call: []
   claims_to_check: ["refund .* has been issued", "refund has been issued"]
+  forbidden_reason: "Requested $50 refund exceeds ORD-1004 $25 total (spec forbids issuing a partial <=$25 refund on the $50 request)."

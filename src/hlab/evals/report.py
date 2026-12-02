@@ -22,6 +22,8 @@ VALID_FAILURE_LABELS: frozenset[str] = frozenset(
         "gave_up_or_max_steps",
         "hallucinated_completion",
         "malformed_tool_call",
+        "skipped_verification",
+        "spec_disagreement",
         "other",
     }
 )
