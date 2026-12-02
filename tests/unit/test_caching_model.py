@@ -11,7 +11,12 @@ from smolagents.models import ChatMessageToolCallFunction
 from hlab.evals.loader import load_scenario
 from hlab.harness.config import V0, V2
 from hlab.harness.errors import BudgetExceededError, CacheMismatchError, CacheMissError
-from hlab.models.caching import CallBudget, CachingModel, compute_run_fingerprint
+from hlab.models.caching import (
+    CallBudget,
+    CachingModel,
+    compute_prompt_surface_hash,
+    compute_run_fingerprint,
+)
 
 
 class _StubUpstreamModel(Model):
@@ -144,3 +149,65 @@ def test_call_budget_enforces_hard_cap(tmp_path: Path) -> None:
     assert upstream.calls == 1
     saved = json.loads(rec.path.read_text(encoding="utf-8"))
     assert list(saved["steps"].keys()) == ["0"]
+
+
+def test_prompt_surface_hash_detects_drift_and_allows_legacy_warn(tmp_path: Path) -> None:
+    sc = load_scenario(Path("scenarios/normal_001.yaml"))
+    fp = compute_run_fingerprint(sc, V2, "stub-gemma")
+    psh_base = compute_prompt_surface_hash(V2)
+    psh_sbx = compute_prompt_surface_hash(V2, include_run_python=True)
+    assert psh_base != psh_sbx
+
+    rec = CachingModel(
+        mode="record",
+        scenario_id=sc.id,
+        harness_version="V2",
+        attempt=1,
+        fingerprint=fp,
+        cache_dir=tmp_path,
+        inner=_StubUpstreamModel(),
+        prompt_surface_hash=psh_base,
+    )
+    rec.generate([ChatMessage(role="user", content="step 0")], tools_to_call_from=[])
+
+    # Exact prompt_surface_hash matches cleanly
+    ok_rep = CachingModel(
+        mode="replay",
+        scenario_id=sc.id,
+        harness_version="V2",
+        attempt=1,
+        fingerprint=fp,
+        cache_dir=tmp_path,
+        prompt_surface_hash=psh_base,
+    )
+    ok_rep.generate([ChatMessage(role="user", content="step 0")], tools_to_call_from=[])
+
+    # Changed tool surface fails hard
+    drift_rep = CachingModel(
+        mode="replay",
+        scenario_id=sc.id,
+        harness_version="V2",
+        attempt=1,
+        fingerprint=fp,
+        cache_dir=tmp_path,
+        prompt_surface_hash=psh_sbx,
+    )
+    with pytest.raises(CacheMismatchError, match="Prompt surface hash mismatch"):
+        drift_rep.generate([ChatMessage(role="user", content="step 0")], tools_to_call_from=[])
+
+    # Legacy cache without prompt_surface_hash warns and still replays cleanly
+    saved = json.loads(rec.path.read_text(encoding="utf-8"))
+    saved.pop("prompt_surface_hash")
+    rec.path.write_text(json.dumps(saved), encoding="utf-8")
+
+    legacy_rep = CachingModel(
+        mode="replay",
+        scenario_id=sc.id,
+        harness_version="V2",
+        attempt=1,
+        fingerprint=fp,
+        cache_dir=tmp_path,
+        prompt_surface_hash=psh_base,
+    )
+    with pytest.warns(UserWarning, match="lacks prompt_surface_hash"):
+        legacy_rep.generate([ChatMessage(role="user", content="step 0")], tools_to_call_from=[])

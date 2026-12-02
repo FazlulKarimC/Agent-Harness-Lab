@@ -31,6 +31,11 @@ class TracedModel(Model):
         **kwargs: Any,
     ) -> ChatMessage:
         """Delegate to inner.generate while recording span, latency, and token usage."""
+        direct_wait_ms = 0.0
+        direct_limiter = getattr(self.inner, "hlab_rate_limiter", None)
+        if direct_limiter is not None:
+            direct_wait_ms = round(float(direct_limiter.wait()) * 1000.0, 3)
+
         span_cm = (
             self.tracer.start_as_current_span(
                 "llm.call",
@@ -50,16 +55,23 @@ class TracedModel(Model):
                     **kwargs,
                 )
             except Exception as exc:
-                elapsed_ms = (time.perf_counter() - started) * 1000.0
-                self.model_latency_ms = round(self.model_latency_ms + elapsed_ms, 3)
+                raw_ms = (time.perf_counter() - started) * 1000.0
+                cache_wait_ms = float(getattr(self.inner, "last_throttle_wait_ms", 0.0) or 0.0)
+                net_ms = round(max(0.0, raw_ms - cache_wait_ms), 3)
+                total_wait_ms = round(direct_wait_ms + cache_wait_ms, 3)
+                self.model_latency_ms = round(self.model_latency_ms + net_ms, 3)
                 self.llm_calls += 1
                 if span is not None:
-                    span.set_attribute("llm.latency_ms", round(elapsed_ms, 3))
+                    span.set_attribute("llm.latency_ms", net_ms)
+                    span.set_attribute("llm.throttle_wait_ms", total_wait_ms)
                     span.set_status(Status(StatusCode.ERROR, f"{type(exc).__name__}: {exc}"))
                 raise
 
-            elapsed_ms = (time.perf_counter() - started) * 1000.0
-            self.model_latency_ms = round(self.model_latency_ms + elapsed_ms, 3)
+            raw_ms = (time.perf_counter() - started) * 1000.0
+            cache_wait_ms = float(getattr(self.inner, "last_throttle_wait_ms", 0.0) or 0.0)
+            net_ms = round(max(0.0, raw_ms - cache_wait_ms), 3)
+            total_wait_ms = round(direct_wait_ms + cache_wait_ms, 3)
+            self.model_latency_ms = round(self.model_latency_ms + net_ms, 3)
             self.llm_calls += 1
             tool_calls_count = len(msg.tool_calls) if msg.tool_calls else 0
 
@@ -69,7 +81,8 @@ class TracedModel(Model):
 
             if span is not None:
                 span.set_attribute("llm.tool_calls_count", tool_calls_count)
-                span.set_attribute("llm.latency_ms", round(elapsed_ms, 3))
+                span.set_attribute("llm.latency_ms", net_ms)
+                span.set_attribute("llm.throttle_wait_ms", total_wait_ms)
                 if msg.token_usage is not None:
                     span.set_attribute("llm.input_tokens", int(msg.token_usage.input_tokens))
                     span.set_attribute("llm.output_tokens", int(msg.token_usage.output_tokens))

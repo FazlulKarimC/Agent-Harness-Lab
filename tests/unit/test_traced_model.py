@@ -70,3 +70,49 @@ def test_runner_populates_separate_latencies_and_trace_path(tmp_path: Path) -> N
     ]
     names = {s["name"] for s in spans}
     assert {"agent.run", "llm.call", "tool.call", "policy.check", "tool.execution"}.issubset(names)
+
+
+def test_traced_model_excludes_rate_limiter_sleep_from_latency(tmp_path: Path) -> None:
+    from hlab.evals.schema import Scenario
+    from hlab.harness.config import V0
+    from hlab.models.caching import CachingModel, compute_run_fingerprint
+    from hlab.models.factory import RateLimiter
+
+    inner = ScriptedModel(
+        steps=[{"tool": "final_answer", "args": {"answer": "ok"}}],
+        tokens_per_call=(50, 10),
+    )
+    limiter = RateLimiter(1200.0)  # 50ms spacing on 2nd call
+    inner.hlab_rate_limiter = limiter  # type: ignore[attr-defined]
+
+    # Trigger call 1 on limiter so next wait sleeps ~50ms
+    limiter.wait()
+
+    sc = load_scenario(Path("scenarios/normal_001.yaml"))
+    fp = compute_run_fingerprint(sc, V0, "scripted-model")
+    cmodel = CachingModel(
+        mode="record",
+        scenario_id=sc.id,
+        harness_version="V0",
+        attempt=1,
+        fingerprint=fp,
+        cache_dir=tmp_path / "cache",
+        inner=inner,
+    )
+    rt = create_run_tracing(tmp_path / "net_latency.jsonl")
+    try:
+        tm = TracedModel(cmodel, tracer=rt.tracer)
+        tm.generate([ChatMessage(role="user", content="hi")], tools_to_call_from=[])
+    finally:
+        rt.shutdown()
+
+    assert cmodel.last_throttle_wait_ms >= 20.0
+    # Net inference time should reflect ScriptedModel (< 20ms), NOT the ~50ms limiter sleep
+    assert tm.model_latency_ms < 25.0
+    spans = [
+        json.loads(line)
+        for line in (tmp_path / "net_latency.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    llm = next(s for s in spans if s["name"] == "llm.call")
+    assert llm["attributes"]["llm.throttle_wait_ms"] == cmodel.last_throttle_wait_ms
+    assert llm["attributes"]["llm.latency_ms"] < 25.0

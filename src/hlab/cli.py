@@ -32,6 +32,7 @@ from hlab.models.caching import (
     CallBudget,
     CachingModel,
     cache_file_path,
+    compute_prompt_surface_hash,
     compute_run_fingerprint,
 )
 from hlab.models.factory import build_live_model, resolve_model_id
@@ -276,6 +277,9 @@ def run(
                             inferred = _infer_cached_model_id(cache_dir, sc.id, ver, attempt)
                             mid = inferred or resolve_model_id(model_id)
                         fp = compute_run_fingerprint(sc, cfg, mid)
+                        psh = compute_prompt_surface_hash(
+                            cfg, include_run_python=(sc.category == "sandbox")
+                        )
                         cmodel = CachingModel(
                             mode=mode,  # type: ignore[arg-type]
                             scenario_id=sc.id,
@@ -286,6 +290,7 @@ def run(
                             inner=inner,
                             model_id=mid,
                             budget=call_budget,
+                            prompt_surface_hash=psh,
                         )
                         run_id = f"{sc.id}__{ver}__{s_name}__{batch_id}"
                         res = run_and_grade_with_model(
@@ -397,6 +402,9 @@ def regrade(
         cfg = get_config(ver)
         s_name = f"attempt_{attempt}"
         fp = compute_run_fingerprint(sc, cfg, mid)
+        psh = compute_prompt_surface_hash(
+            cfg, include_run_python=(sc.category == "sandbox")
+        )
         cmodel = CachingModel(
             mode="replay",
             scenario_id=sc_id,
@@ -405,6 +413,7 @@ def regrade(
             fingerprint=fp,
             cache_dir=cache_dir,
             model_id=mid,
+            prompt_surface_hash=psh,
         )
         run_id = f"{sc_id}__{ver}__{s_name}__{batch_id}"
         res = run_and_grade_with_model(

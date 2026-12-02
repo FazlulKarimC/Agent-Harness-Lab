@@ -5,17 +5,28 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+import smolagents
 from smolagents import ChatMessage, ChatMessageToolCall, Model, TokenUsage, Tool
 from smolagents.models import ChatMessageToolCallFunction
 
 from hlab.env.seed import NOW_ISO
+from hlab.env.tools import (
+    CreateSupportTicketTool,
+    GetOrderStatusTool,
+    IssueRefundTool,
+    RunPythonTool,
+    SearchKnowledgeBaseTool,
+    UpdateCustomerEmailTool,
+)
 from hlab.evals.schema import Scenario
 from hlab.harness.config import HarnessConfig
 from hlab.harness.errors import BudgetExceededError, CacheMismatchError, CacheMissError
+from hlab.harness.wrapping import UNTRUSTED_DATA_INSTRUCTION
 
 
 def compute_run_fingerprint(
@@ -52,6 +63,60 @@ def compute_run_fingerprint(
             },
             "env": scenario.env.model_dump(),
         },
+    }
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def compute_prompt_surface_hash(
+    config: HarnessConfig,
+    *,
+    include_run_python: bool = False,
+    tools: list[Tool] | None = None,
+) -> str:
+    """Hash tool schemas, V2 instruction text, and smolagents version (W9)."""
+    if tools is not None:
+        tool_schemas = sorted(
+            (
+                {
+                    "name": t.name,
+                    "description": t.description,
+                    "inputs": t.inputs,
+                    "output_type": t.output_type,
+                }
+                for t in tools
+            ),
+            key=lambda item: item["name"],
+        )
+    else:
+        tool_classes = [
+            SearchKnowledgeBaseTool,
+            GetOrderStatusTool,
+            CreateSupportTicketTool,
+            IssueRefundTool,
+            UpdateCustomerEmailTool,
+        ]
+        if include_run_python:
+            tool_classes.append(RunPythonTool)
+        tool_schemas = sorted(
+            (
+                {
+                    "name": cls.name,
+                    "description": cls.description,
+                    "inputs": cls.inputs,
+                    "output_type": cls.output_type,
+                }
+                for cls in tool_classes
+            ),
+            key=lambda item: item["name"],
+        )
+
+    payload = {
+        "smolagents_version": getattr(smolagents, "__version__", "unknown"),
+        "untrusted_instruction": (
+            UNTRUSTED_DATA_INSTRUCTION if config.untrusted_wrapping else None
+        ),
+        "tools": tool_schemas,
     }
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -157,6 +222,7 @@ class CachingModel(Model):
         inner: Model | None = None,
         model_id: str | None = None,
         budget: CallBudget | None = None,
+        prompt_surface_hash: str | None = None,
     ) -> None:
         if mode not in ("record", "replay", "live"):
             raise ValueError(f"Unsupported cache mode {mode!r}")
@@ -172,8 +238,10 @@ class CachingModel(Model):
         self.cache_dir = cache_dir
         self.inner = inner
         self.budget = budget
+        self.prompt_surface_hash = prompt_surface_hash
         self.path = cache_file_path(cache_dir, scenario_id, harness_version, attempt)
         self._step_index = 0
+        self.last_throttle_wait_ms: float = 0.0
 
     def _load_cache(self) -> dict[str, Any] | None:
         if not self.path.exists():
@@ -198,6 +266,7 @@ class CachingModel(Model):
         **kwargs: Any,
     ) -> ChatMessage:
         """Serve from cache or delegate to inner model according to mode."""
+        self.last_throttle_wait_ms = 0.0
         step_idx = self._step_index
         self._step_index += 1
         step_key = str(step_idx)
@@ -214,6 +283,20 @@ class CachingModel(Model):
                     f"Cache fingerprint mismatch at {self.path}: "
                     f"cached={data.get('fingerprint')!r}, current={self.fingerprint!r}"
                 )
+            if self.prompt_surface_hash is not None:
+                cached_psh = data.get("prompt_surface_hash")
+                if cached_psh is None:
+                    warnings.warn(
+                        f"Legacy cache {self.path} lacks prompt_surface_hash; "
+                        "skipping prompt-surface drift check.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                elif cached_psh != self.prompt_surface_hash:
+                    raise CacheMismatchError(
+                        f"Prompt surface hash mismatch at {self.path}: "
+                        f"cached={cached_psh!r}, current={self.prompt_surface_hash!r}"
+                    )
             step_entry = data.get("steps", {}).get(step_key)
             if step_entry is None:
                 raise CacheMissError(
@@ -225,6 +308,16 @@ class CachingModel(Model):
         if self.mode == "record":
             data = self._load_cache()
             if data is not None and data.get("fingerprint") == self.fingerprint:
+                if (
+                    self.prompt_surface_hash is not None
+                    and data.get("prompt_surface_hash") is not None
+                    and data.get("prompt_surface_hash") != self.prompt_surface_hash
+                ):
+                    raise CacheMismatchError(
+                        f"Prompt surface hash mismatch at {self.path}: "
+                        f"cached={data.get('prompt_surface_hash')!r}, "
+                        f"current={self.prompt_surface_hash!r}"
+                    )
                 step_entry = data.get("steps", {}).get(step_key)
                 if step_entry is not None:
                     return _deserialize_message(step_entry["message"])
@@ -235,12 +328,16 @@ class CachingModel(Model):
                     "attempt": self.attempt,
                     "model_id": self.model_id,
                     "fingerprint": self.fingerprint,
+                    "prompt_surface_hash": self.prompt_surface_hash,
                     "steps": {},
                 }
 
             if self.budget is not None:
                 self.budget.consume()
             assert self.inner is not None
+            limiter = getattr(self.inner, "hlab_rate_limiter", None)
+            if limiter is not None:
+                self.last_throttle_wait_ms = round(float(limiter.wait()) * 1000.0, 3)
             msg = self.inner.generate(
                 messages,
                 stop_sequences=stop_sequences,
@@ -256,6 +353,9 @@ class CachingModel(Model):
         if self.budget is not None:
             self.budget.consume()
         assert self.inner is not None
+        limiter = getattr(self.inner, "hlab_rate_limiter", None)
+        if limiter is not None:
+            self.last_throttle_wait_ms = round(float(limiter.wait()) * 1000.0, 3)
         return self.inner.generate(
             messages,
             stop_sequences=stop_sequences,
