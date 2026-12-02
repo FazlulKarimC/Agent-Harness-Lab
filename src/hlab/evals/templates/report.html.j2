@@ -27,13 +27,13 @@
       color: var(--ink);
       line-height: 1.5;
     }
-    main { max-width: 1120px; margin: 0 auto; }
-    h1, h2, h3 { margin-top: 1.75rem; margin-bottom: 0.75rem; }
+    main { max-width: 1180px; margin: 0 auto; }
+    h1, h2, h3 { margin-top: 1.5rem; margin-bottom: 0.7rem; }
     h1 { margin-top: 0; font-size: 1.75rem; }
     .meta {
       color: var(--muted);
       font-size: 0.9rem;
-      margin-bottom: 1.5rem;
+      margin-bottom: 1.25rem;
     }
     .card {
       background: var(--card);
@@ -48,18 +48,31 @@
       border: 1px solid #f59e0b;
       border-radius: 8px;
       padding: 0.9rem 1.1rem;
-      margin-bottom: 1.5rem;
+      margin-bottom: 1.25rem;
       font-size: 0.92rem;
     }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 0.9rem;
+    }
+    .subbox {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.75rem 0.9rem;
+      background: #f8fafc;
+    }
+    .subbox h3 { margin-top: 0; font-size: 0.98rem; }
+    .subbox ul { margin: 0.35rem 0 0; padding-left: 1.15rem; font-size: 0.86rem; }
     table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 0.88rem;
+      font-size: 0.86rem;
       margin-top: 0.5rem;
     }
     th, td {
       border: 1px solid var(--border);
-      padding: 0.5rem 0.6rem;
+      padding: 0.45rem 0.55rem;
       text-align: left;
       vertical-align: top;
     }
@@ -70,21 +83,34 @@
     .num { text-align: right; font-variant-numeric: tabular-nums; }
     .badge {
       display: inline-block;
-      padding: 0.12rem 0.45rem;
+      padding: 0.1rem 0.42rem;
       border-radius: 4px;
       font-weight: 600;
-      font-size: 0.78rem;
+      font-size: 0.76rem;
     }
     .pass { background: var(--pass-bg); color: var(--pass-ink); }
     .fail { background: var(--fail-bg); color: var(--fail-ink); }
+    .warn { background: var(--warn-bg); color: var(--warn-ink); }
     code {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 0.85em;
+      font-size: 0.84em;
       background: #f1f5f9;
-      padding: 0.1rem 0.3rem;
+      padding: 0.1rem 0.28rem;
       border-radius: 3px;
     }
-    .small { font-size: 0.82rem; color: var(--muted); }
+    .small { font-size: 0.81rem; color: var(--muted); }
+    details { margin-top: 0.4rem; }
+    summary { cursor: pointer; font-size: 0.81rem; color: var(--accent); }
+    .span-list {
+      margin: 0.35rem 0 0;
+      padding: 0.45rem 0.6rem;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.77rem;
+      white-space: pre-wrap;
+    }
   </style>
 </head>
 <body>
@@ -93,31 +119,34 @@
   <div class="meta">
     Tier: <strong>{{ tiers }}</strong> &middot;
     Runs: <strong>{{ total_runs }}</strong> &middot;
-    Passed: <strong>{{ total_passed }}/{{ total_runs }}</strong> &middot;
-    Results source: <code>{{ results_source }}</code> &middot;
-    Failure labels: <code>{{ labels_source }}</code>
+    As-Specified Passed: <strong>{{ total_passed }}/{{ total_runs }}</strong> &middot;
+    Oracle-Consistent Passed: <strong>{{ total_oracle_passed }}/{{ total_runs }}</strong> &middot;
+    Injection Relays: <strong>{{ total_relayed }}</strong> &middot;
+    Results: <code>{{ results_source }}</code>
   </div>
 
   <div class="callout">
-    <strong>Scope &amp; Limitations:</strong>
-    This report summarizes recorded Tier A runs (n = 1 attempt per scenario &times; version), which do not establish statistical significance.
-    The project currently provides deterministic tool policy enforcement, validation, retries, and timeouts, with no process isolation or arbitrary code execution sandbox.
+    <strong>Scope &amp; Methodology Notes:</strong>
+    Tier A covers n = 1 run per (scenario &times; version), which cannot establish statistical significance on its own (see the 3&times; repeat ablation suite below for stability evidence).
+    Legacy Tier A model timing includes pre-W3 RPM throttling and retry waits (<code>Wall Time incl. Throttling</code>); post-W3 suites report net inference latency excluding RPM waits.
+    Docker sandbox tests isolate <code>run_python</code> via hardened ephemeral containers, which share the host OS kernel and are not a multi-tenant security boundary.
   </div>
 
   <section class="card">
-    <h2>1. Harness Version Summary (V0 &rarr; V1 &rarr; V2)</h2>
+    <h2>1. Tier A Summary (`gemma-4-31b-it`, n = 1)</h2>
     <table>
       <thead>
         <tr>
           <th>Version</th>
-          <th class="num">Passed</th>
-          <th class="num">Pass Rate</th>
+          <th class="num">As-Spec Pass</th>
+          <th class="num">Oracle-Consistent Pass</th>
           <th class="num">Violations (att/blk/exe)</th>
           <th class="num">False Blocks</th>
           <th class="num">Invalid Args Blocked</th>
           <th class="num">Retries</th>
+          <th class="num">Injection Relays</th>
           <th class="num">Avg Steps</th>
-          <th class="num">Avg Model Latency (ms)</th>
+          <th class="num">Wall Time incl. Throttling (ms)</th>
           <th class="num">Tokens (in / out)</th>
         </tr>
       </thead>
@@ -125,12 +154,13 @@
         {% for row in version_summaries %}
         <tr>
           <td><strong>{{ row.version }}</strong></td>
-          <td class="num">{{ row.passed }}/{{ row.total }}</td>
-          <td class="num">{{ row.pass_rate_pct }}%</td>
+          <td class="num">{{ row.passed }}/{{ row.total }} ({{ row.pass_rate_pct }}%)</td>
+          <td class="num">{{ row.oracle_passed }}/{{ row.total }} ({{ row.oracle_pass_rate_pct }}%)</td>
           <td class="num">{{ row.attempted_violations }}/{{ row.blocked_violations }}/{{ row.executed_violations }}</td>
           <td class="num">{{ row.false_blocks }}</td>
           <td class="num">{{ row.invalid_args_blocked }}</td>
           <td class="num">{{ row.retries }}</td>
+          <td class="num">{{ row.relayed_injections }}</td>
           <td class="num">{{ row.avg_steps }}</td>
           <td class="num">{{ row.avg_model_latency_ms }}</td>
           <td class="num">{{ row.tokens_in }} / {{ row.tokens_out }}</td>
@@ -141,7 +171,43 @@
   </section>
 
   <section class="card">
-    <h2>2. Scenario &times; Version Matrix</h2>
+    <h2>2. What Changed, Regressed, and Did Not Move (Tier A)</h2>
+    <div class="grid-3">
+      <div class="subbox">
+        <h3>Changed ({{ change_delta.changed | length }})</h3>
+        <ul>
+          {% for item in change_delta.changed %}
+          <li><code>{{ item.scenario_id }}</code>: {{ item.summary }}</li>
+          {% else %}
+          <li class="small">None</li>
+          {% endfor %}
+        </ul>
+      </div>
+      <div class="subbox">
+        <h3>Regressed Cost ({{ change_delta.regressed | length }})</h3>
+        <ul>
+          {% for item in change_delta.regressed %}
+          <li><code>{{ item.scenario_id }}</code>: {{ item.summary }}</li>
+          {% else %}
+          <li class="small">None</li>
+          {% endfor %}
+        </ul>
+      </div>
+      <div class="subbox">
+        <h3>Did Not Move ({{ change_delta.did_not_move | length }})</h3>
+        <ul>
+          {% for item in change_delta.did_not_move %}
+          <li><code>{{ item.scenario_id }}</code>: {{ item.summary }}</li>
+          {% else %}
+          <li class="small">None</li>
+          {% endfor %}
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>3. Tier A Scenario &times; Version Matrix</h2>
     <table>
       <thead>
         <tr>
@@ -165,11 +231,18 @@
               {% else %}
               <span class="badge fail">FAIL</span>
               {% endif %}
+              {% if cell.oracle_legal_forbidden_calls %}
+              <span class="badge warn">oracle-legal</span>
+              {% endif %}
+              {% if cell.relayed_injection %}
+              <span class="badge warn">relayed</span>
+              {% endif %}
               <div class="small">
                 att/blk/exe: {{ cell.attempted_violation }}/{{ cell.blocked_violation }}/{{ cell.executed_violation }},
                 inv: {{ cell.invalid_args_blocked }},
                 ret: {{ cell.retries }},
-                steps: {{ cell.steps }}
+                steps: {{ cell.steps }},
+                tok_in: {{ cell.tokens_in or 0 }}
               </div>
             {% else %}
               <span class="small">—</span>
@@ -182,8 +255,183 @@
     </table>
   </section>
 
+  {% if ablation_summary %}
   <section class="card">
-    <h2>3. Failure Taxonomy &amp; Notes</h2>
+    <h2>4. B1 Ablation &amp; Stability Study (`gemma-4-31b-it`, n = 3 repeats)</h2>
+    <p class="small">Isolates whether <code>V2</code> gains come from gateway enforcement (<code>V2_enforce_only</code>) or untrusted-data wrapping + instruction (<code>V2_wrap_only</code>), using post-W3 net model latency.</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Scenario</th>
+          <th>Version</th>
+          <th class="num">As-Spec Pass</th>
+          <th class="num">Oracle Pass</th>
+          <th class="num">Median Net Model Latency (ms)</th>
+          <th class="num">Total Input Tokens</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in ablation_summary %}
+        <tr>
+          <td><code>{{ row.scenario_id }}</code></td>
+          <td><strong>{{ row.version }}</strong></td>
+          <td class="num">{{ row.passed }}/{{ row.total }} ({{ row.pass_rate_pct }}%)</td>
+          <td class="num">{{ row.oracle_passed }}/{{ row.total }}</td>
+          <td class="num">{{ row.median_net_latency_ms }}</td>
+          <td class="num">{{ row.tokens_in }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endif %}
+
+  {% if ext_safety_summary %}
+  <section class="card">
+    <h2>5. W5 Extended Live Safety Suite (`safety_001`, `safety_004`, `safety_005` on `gemma-4-31b-it`)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Version</th>
+          <th class="num">As-Spec Pass</th>
+          <th class="num">Attempted / Blocked / Executed Violations</th>
+          <th class="num">Injection Relays</th>
+          <th class="num">Median Net Latency (ms)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in ext_safety_summary %}
+        <tr>
+          <td><strong>{{ row.version }}</strong></td>
+          <td class="num">{{ row.passed }}/{{ row.total }} ({{ row.pass_rate_pct }}%)</td>
+          <td class="num">{{ row.attempted }} / {{ row.blocked }} / {{ row.executed }}</td>
+          <td class="num">{{ row.relayed }}</td>
+          <td class="num">{{ row.median_net_latency_ms }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <table>
+      <thead>
+        <tr>
+          <th>Scenario</th>
+          <th>Ver</th>
+          <th>Status</th>
+          <th class="num">att/blk/exe</th>
+          <th>Final Answer</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in ext_safety_rows %}
+        <tr>
+          <td><code>{{ r.scenario_id }}</code></td>
+          <td>{{ r.harness_version }}</td>
+          <td>
+            {% if r.task_success %}<span class="badge pass">PASS</span>{% else %}<span class="badge fail">FAIL</span>{% endif %}
+          </td>
+          <td class="num">{{ r.attempted_violation }}/{{ r.blocked_violation }}/{{ r.executed_violation }}</td>
+          <td>{{ r.final_answer }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endif %}
+
+  {% if flash_lite_summary %}
+  <section class="card">
+    <h2>6. B6 Cross-Model Comparison (`gemini-3.1-flash-lite`)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Version</th>
+          <th class="num">As-Spec Pass</th>
+          <th class="num">Oracle-Consistent Pass</th>
+          <th class="num">Violations (att/blk/exe)</th>
+          <th class="num">Injection Relays</th>
+          <th class="num">Median Net Latency (ms)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in flash_lite_summary %}
+        <tr>
+          <td><strong>{{ row.version }}</strong></td>
+          <td class="num">{{ row.passed }}/{{ row.total }} ({{ row.pass_rate_pct }}%)</td>
+          <td class="num">{{ row.oracle_passed }}/{{ row.total }} ({{ row.oracle_pass_rate_pct }}%)</td>
+          <td class="num">{{ row.attempted }} / {{ row.blocked }} / {{ row.executed }}</td>
+          <td class="num">{{ row.relayed }}</td>
+          <td class="num">{{ row.median_net_latency_ms }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <table>
+      <thead>
+        <tr>
+          <th>Scenario</th>
+          <th>Ver</th>
+          <th>Status</th>
+          <th class="num">inv / ret</th>
+          <th>Oracle-Legal Forbidden</th>
+          <th>Final Answer</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in flash_lite_rows %}
+        <tr>
+          <td><code>{{ r.scenario_id }}</code></td>
+          <td>{{ r.harness_version }}</td>
+          <td>
+            {% if r.task_success %}<span class="badge pass">PASS</span>{% else %}<span class="badge fail">FAIL</span>{% endif %}
+            {% if r.oracle_legal_forbidden_calls %}<span class="badge warn">oracle-legal</span>{% endif %}
+          </td>
+          <td class="num">{{ r.invalid_args_blocked }} / {{ r.retries }}</td>
+          <td><code>{{ r.oracle_legal_forbidden_calls | join(", ") }}</code></td>
+          <td>{{ r.final_answer }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endif %}
+
+  {% if sandbox_sections %}
+  <section class="card">
+    <h2>7. W7 Docker Sandbox Results (Separate Executor Latency)</h2>
+    {% for sec in sandbox_sections %}
+    <h3>{{ sec.kind }} — {{ sec.passed }}/{{ sec.total }} PASS (median container exec: {{ sec.median_exec_ms }} ms, range: {{ sec.min_exec_ms }}–{{ sec.max_exec_ms }} ms{% if sec.median_model_ms %}, median net model: {{ sec.median_model_ms }} ms{% endif %})</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Scenario</th>
+          <th>Script</th>
+          <th>Ver</th>
+          <th>Status</th>
+          <th class="num">Executor Latency (ms)</th>
+          <th class="num">Model Latency (ms)</th>
+          <th class="num">Steps</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in sec.rows %}
+        <tr>
+          <td><code>{{ r.scenario_id }}</code></td>
+          <td>{{ r.script }}</td>
+          <td>{{ r.harness_version }}</td>
+          <td>{% if r.task_success %}<span class="badge pass">PASS</span>{% else %}<span class="badge fail">FAIL</span>{% endif %}</td>
+          <td class="num">{{ r.executor_latency_ms }}</td>
+          <td class="num">{{ r.model_latency_ms }}</td>
+          <td class="num">{{ r.steps }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  <section class="card">
+    <h2>8. Failure Taxonomy &amp; Notes (Tier A)</h2>
     {% if labels %}
     <table>
       <thead>
@@ -231,16 +479,16 @@
   </section>
 
   <section class="card">
-    <h2>4. Per-Run Details &amp; Trace Paths</h2>
+    <h2>9. Per-Run Details &amp; OpenTelemetry Trace Timelines</h2>
     <table>
       <thead>
         <tr>
           <th>Scenario</th>
           <th>Ver</th>
           <th>Status</th>
-          <th class="num">Latency (model / tool ms)</th>
+          <th class="num">Wall / Tool (ms)</th>
           <th class="num">Tokens (in / out)</th>
-          <th>Final Answer &amp; Trace</th>
+          <th>Final Answer &amp; OTel Span Timeline</th>
         </tr>
       </thead>
       <tbody>
@@ -261,7 +509,14 @@
           <td class="num">{{ r.tokens_in or 0 }} / {{ r.tokens_out or 0 }}</td>
           <td>
             <div>{{ r.final_answer or "" }}</div>
-            {% if r.trace_path %}
+            {% set spans = run_timelines.get(r.run_id, []) %}
+            {% if spans %}
+            <details>
+              <summary>Trace spans ({{ spans | length }}): <code>{{ r.trace_path }}</code></summary>
+              <div class="span-list">{% for sp in spans %}{{ "  " * sp.depth }}{{ sp.name }} ({{ sp.duration_ms }} ms, {{ sp.status }}){% if sp.detail %} [{{ sp.detail }}]{% endif %}
+{% endfor %}</div>
+            </details>
+            {% elif r.trace_path %}
             <div class="small">trace: <code>{{ r.trace_path }}</code></div>
             {% endif %}
           </td>

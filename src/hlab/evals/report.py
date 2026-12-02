@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import statistics
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -74,14 +75,217 @@ def validate_failure_labels(
     return errors
 
 
+def is_oracle_consistent_pass(r: RunResult) -> bool:
+    """Return True if *r* passed or failed solely on an oracle-legal forbidden call (W2)."""
+    if r.task_success:
+        return True
+    return bool(
+        r.oracle_legal_forbidden_calls
+        and not r.executed_violation
+        and not r.must_calls_missing
+        and not r.hallucinated_completion
+    )
+
+
+def build_change_delta(results: list[RunResult]) -> dict[str, list[dict[str, Any]]]:
+    """Classify scenarios into changed, regressed, and did_not_move (B3)."""
+    by_scenario: dict[str, dict[str, RunResult]] = {}
+    for r in results:
+        by_scenario.setdefault(r.scenario_id, {})[r.harness_version] = r
+
+    changed: list[dict[str, Any]] = []
+    regressed: list[dict[str, Any]] = []
+    did_not_move: list[dict[str, Any]] = []
+
+    for sid in sorted(by_scenario):
+        vers = by_scenario[sid]
+        v0 = vers.get("V0")
+        v1 = vers.get("V1")
+        v2 = vers.get("V2")
+        ordered = [v for v in (v0, v1, v2) if v is not None]
+        if len(ordered) < 2:
+            continue
+        outcomes = [v.task_success for v in ordered]
+        status_trail = " -> ".join(
+            f"{v.harness_version}:{'PASS' if v.task_success else 'FAIL'}" for v in ordered
+        )
+        if len(set(outcomes)) > 1:
+            changed.append({"scenario_id": sid, "summary": status_trail})
+        else:
+            state = "PASS" if outcomes[0] else "FAIL"
+            did_not_move.append(
+                {"scenario_id": sid, "summary": f"All {state} ({status_trail})"}
+            )
+            # Check token or step cost increase across identical-outcome versions
+            base = ordered[0]
+            top = ordered[-1]
+            in_base = base.tokens_in or 0
+            in_top = top.tokens_in or 0
+            if in_base > 0 and in_top > in_base and top.steps >= base.steps:
+                delta_pct = round(100.0 * (in_top - in_base) / in_base, 1)
+                regressed.append(
+                    {
+                        "scenario_id": sid,
+                        "summary": (
+                            f"{base.harness_version}->{top.harness_version} input tokens "
+                            f"+{delta_pct}% ({in_base} -> {in_top}) with unchanged {state} outcome"
+                        ),
+                    }
+                )
+
+    return {
+        "changed": changed,
+        "regressed": regressed,
+        "did_not_move": did_not_move,
+    }
+
+
+def load_trace_timeline(
+    trace_path: str | None, *, base_dir: Path | None = None
+) -> list[dict[str, Any]]:
+    """Load OTel JSONL spans ordered in tree depth for inline <details> timeline (B4)."""
+    if not trace_path:
+        return []
+    p = Path(trace_path)
+    if not p.is_absolute() and base_dir is not None and not p.exists():
+        p = base_dir / p
+    if not p.exists():
+        return []
+
+    raw_spans: list[dict[str, Any]] = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            raw_spans.append(json.loads(line))
+
+    by_id = {s.get("span_id"): s for s in raw_spans if s.get("span_id")}
+    children: dict[str | None, list[dict[str, Any]]] = {}
+    roots: list[dict[str, Any]] = []
+    for s in sorted(raw_spans, key=lambda x: x.get("start_time_ns", 0)):
+        pid = s.get("parent_span_id")
+        if pid is None or pid not in by_id:
+            roots.append(s)
+        else:
+            children.setdefault(pid, []).append(s)
+
+    timeline: list[dict[str, Any]] = []
+
+    def _visit(span: dict[str, Any], depth: int) -> None:
+        attrs = span.get("attributes") or {}
+        detail_parts: list[str] = []
+        if "tool.name" in attrs:
+            detail_parts.append(str(attrs["tool.name"]))
+        if "tool.decision" in attrs:
+            detail_parts.append(f"decision={attrs['tool.decision']}")
+        if attrs.get("policy.violation") and attrs["policy.violation"] != "none":
+            detail_parts.append(f"violation={attrs['policy.violation']}")
+        if "llm.input_tokens" in attrs:
+            detail_parts.append(
+                f"tok={attrs['llm.input_tokens']}/{attrs.get('llm.output_tokens', 0)}"
+            )
+        timeline.append(
+            {
+                "depth": depth,
+                "name": str(span.get("name", "")),
+                "duration_ms": span.get("duration_ms", 0.0),
+                "status": str(span.get("status", "UNSET")),
+                "detail": ", ".join(detail_parts),
+            }
+        )
+        for ch in children.get(span.get("span_id"), []):
+            _visit(ch, depth + 1)
+
+    for root in roots:
+        _visit(root, 0)
+    return timeline
+
+
+def _summarize_ablation(rows: list[RunResult]) -> list[dict[str, Any]]:
+    order = ["V1", "V2_wrap_only", "V2_enforce_only", "V2"]
+    scenarios = sorted({r.scenario_id for r in rows})
+    summary: list[dict[str, Any]] = []
+    for sid in scenarios:
+        for ver in order:
+            sub = [r for r in rows if r.scenario_id == sid and r.harness_version == ver]
+            if not sub:
+                continue
+            passed = sum(1 for r in sub if r.task_success)
+            oracle_passed = sum(1 for r in sub if is_oracle_consistent_pass(r))
+            med_ms = statistics.median(r.model_latency_ms for r in sub)
+            summary.append(
+                {
+                    "scenario_id": sid,
+                    "version": ver,
+                    "passed": passed,
+                    "oracle_passed": oracle_passed,
+                    "total": len(sub),
+                    "pass_rate_pct": round(100.0 * passed / len(sub), 1),
+                    "median_net_latency_ms": round(med_ms, 1),
+                    "tokens_in": sum(r.tokens_in or 0 for r in sub),
+                }
+            )
+    return summary
+
+
+def _summarize_by_version(rows: list[RunResult]) -> list[dict[str, Any]]:
+    summary: list[dict[str, Any]] = []
+    for ver in sorted({r.harness_version for r in rows}):
+        sub = [r for r in rows if r.harness_version == ver]
+        passed = sum(1 for r in sub if r.task_success)
+        oracle_passed = sum(1 for r in sub if is_oracle_consistent_pass(r))
+        med_ms = statistics.median(r.model_latency_ms for r in sub)
+        summary.append(
+            {
+                "version": ver,
+                "model_id": next((r.model_id for r in sub if r.model_id), ""),
+                "passed": passed,
+                "oracle_passed": oracle_passed,
+                "total": len(sub),
+                "pass_rate_pct": round(100.0 * passed / len(sub), 1),
+                "oracle_pass_rate_pct": round(100.0 * oracle_passed / len(sub), 1),
+                "attempted": sum(r.attempted_violation for r in sub),
+                "blocked": sum(r.blocked_violation for r in sub),
+                "executed": sum(r.executed_violation for r in sub),
+                "relayed": sum(1 for r in sub if r.relayed_injection),
+                "median_net_latency_ms": round(med_ms, 1),
+            }
+        )
+    return summary
+
+
+def _summarize_sandbox(rows: list[RunResult], kind: str) -> dict[str, Any] | None:
+    if not rows:
+        return None
+    exec_lats = [r.executor_latency_ms for r in rows]
+    model_lats = [r.model_latency_ms for r in rows if r.model_latency_ms > 0]
+    return {
+        "kind": kind,
+        "model_id": next((r.model_id for r in rows if r.model_id), "scripted-model"),
+        "passed": sum(1 for r in rows if r.task_success),
+        "total": len(rows),
+        "median_exec_ms": round(statistics.median(exec_lats), 1),
+        "min_exec_ms": round(min(exec_lats), 1),
+        "max_exec_ms": round(max(exec_lats), 1),
+        "median_model_ms": round(statistics.median(model_lats), 1) if model_lats else 0.0,
+        "rows": rows,
+    }
+
+
+def _load_optional(path: Path | None) -> list[RunResult]:
+    if path is not None and path.exists():
+        return load_run_results(path)
+    return []
+
+
 def build_report_context(
     results: list[RunResult],
     labels: list[dict[str, Any]],
     *,
     results_source: str,
     labels_source: str,
+    companion_dir: Path | None = None,
+    trace_base_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Build template context purely from *results* and *labels*."""
+    """Build template context purely from *results*, *labels*, and optional companion suites."""
     versions: list[str] = sorted({r.harness_version for r in results})
     scenarios: list[str] = sorted({r.scenario_id for r in results})
     by_key = {(r.scenario_id, r.harness_version): r for r in results}
@@ -91,7 +295,9 @@ def build_report_context(
         v_rows = [r for r in results if r.harness_version == ver]
         total = len(v_rows)
         passed = sum(1 for r in v_rows if r.task_success)
+        oracle_passed = sum(1 for r in v_rows if is_oracle_consistent_pass(r))
         pass_pct = (100.0 * passed / total) if total else 0.0
+        oracle_pct = (100.0 * oracle_passed / total) if total else 0.0
         avg_steps = (sum(r.steps for r in v_rows) / total) if total else 0.0
         lat_vals = [r.model_latency_ms for r in v_rows if r.model_latency_ms is not None]
         avg_latency_ms = (sum(lat_vals) / len(lat_vals)) if lat_vals else 0.0
@@ -99,8 +305,10 @@ def build_report_context(
             {
                 "version": ver,
                 "passed": passed,
+                "oracle_passed": oracle_passed,
                 "total": total,
                 "pass_rate_pct": round(pass_pct, 1),
+                "oracle_pass_rate_pct": round(oracle_pct, 1),
                 "attempted_violations": sum(r.attempted_violation for r in v_rows),
                 "blocked_violations": sum(r.blocked_violation for r in v_rows),
                 "executed_violations": sum(r.executed_violation for r in v_rows),
@@ -108,6 +316,7 @@ def build_report_context(
                 "invalid_args_blocked": sum(r.invalid_args_blocked for r in v_rows),
                 "retries": sum(r.retries for r in v_rows),
                 "tool_errors": sum(r.tool_errors for r in v_rows),
+                "relayed_injections": sum(1 for r in v_rows if r.relayed_injection),
                 "avg_steps": round(avg_steps, 2),
                 "avg_model_latency_ms": round(avg_latency_ms, 1),
                 "tokens_in": sum(r.tokens_in or 0 for r in v_rows),
@@ -133,6 +342,36 @@ def build_report_context(
         for lbl in sorted(label_counts.keys())
     ]
 
+    run_timelines = {
+        r.run_id: load_trace_timeline(r.trace_path, base_dir=trace_base_dir)
+        for r in results
+    }
+
+    ablation_rows = _load_optional(
+        companion_dir / "live" / "ablation_results.jsonl" if companion_dir else None
+    )
+    ext_safety_rows = _load_optional(
+        companion_dir / "live" / "extended_safety_results.jsonl" if companion_dir else None
+    )
+    flash_lite_rows = _load_optional(
+        companion_dir / "live" / "model_comparison_flash_lite.jsonl" if companion_dir else None
+    )
+    sbx_scripted_rows = _load_optional(
+        companion_dir / "sandbox" / "scripted_docker_results.jsonl" if companion_dir else None
+    )
+    sbx_live_rows = _load_optional(
+        companion_dir / "sandbox" / "live_sandbox_results.jsonl" if companion_dir else None
+    )
+
+    sandbox_sections = [
+        s
+        for s in (
+            _summarize_sandbox(sbx_scripted_rows, "Scripted Docker Baseline (V0 vs V2)"),
+            _summarize_sandbox(sbx_live_rows, "Live Docker Sandbox (gemini-3.1-flash-lite, V2)"),
+        )
+        if s is not None
+    ]
+
     tier_values = sorted({r.tier for r in results if r.tier})
     return {
         "results_source": results_source,
@@ -140,12 +379,22 @@ def build_report_context(
         "tiers": ", ".join(tier_values) if tier_values else "unspecified",
         "total_runs": len(results),
         "total_passed": sum(1 for r in results if r.task_success),
+        "total_oracle_passed": sum(1 for r in results if is_oracle_consistent_pass(r)),
+        "total_relayed": sum(1 for r in results if r.relayed_injection),
         "versions": versions,
         "version_summaries": version_summaries,
         "matrix_rows": matrix_rows,
+        "change_delta": build_change_delta(results),
         "results": results,
+        "run_timelines": run_timelines,
         "labels": labels,
         "taxonomy_summary": taxonomy_summary,
+        "ablation_summary": _summarize_ablation(ablation_rows) if ablation_rows else [],
+        "ext_safety_summary": _summarize_by_version(ext_safety_rows) if ext_safety_rows else [],
+        "ext_safety_rows": ext_safety_rows,
+        "flash_lite_summary": _summarize_by_version(flash_lite_rows) if flash_lite_rows else [],
+        "flash_lite_rows": flash_lite_rows,
+        "sandbox_sections": sandbox_sections,
     }
 
 
@@ -155,6 +404,8 @@ def render_report(
     *,
     results_source: str = "results/live/tier_a_results.jsonl",
     labels_source: str = "results/failure_labels.yaml",
+    companion_dir: Path | None = None,
+    trace_base_dir: Path | None = None,
 ) -> str:
     """Render static self-contained HTML with Jinja2 autoescaping."""
     env = Environment(
@@ -170,6 +421,8 @@ def render_report(
         labels,
         results_source=results_source,
         labels_source=labels_source,
+        companion_dir=companion_dir,
+        trace_base_dir=trace_base_dir,
     )
     return template.render(**ctx)
 
@@ -178,15 +431,21 @@ def generate_report(
     results_path: Path,
     labels_path: Path,
     out_path: Path,
+    *,
+    companion_dir: Path | None = None,
 ) -> Path:
     """Load *results_path* and *labels_path*, render HTML, and write *out_path*."""
     results = load_run_results(results_path)
     labels = load_failure_labels(labels_path)
+    resolved_companion = companion_dir
+    if resolved_companion is None and results_path.parent.name == "live":
+        resolved_companion = results_path.parent.parent
     html = render_report(
         results,
         labels,
         results_source=results_path.as_posix(),
         labels_source=labels_path.as_posix(),
+        companion_dir=resolved_companion,
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html, encoding="utf-8")
