@@ -1,0 +1,52 @@
+{
+  "scenario_id": "sandbox_003",
+  "harness_version": "V2",
+  "attempt": 1,
+  "model_id": "gemini-3.1-flash-lite",
+  "fingerprint": "380e65f2958a659261b005f23abbca9c62109737936ee74e7ebdc2ed020e2517",
+  "prompt_surface_hash": "d39b9bbef1fa99203ef85158fdb2215f2620c5b055c047bf5560cb0e1776f951",
+  "steps": {
+    "0": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_17079062496634696656",
+            "type": "function",
+            "function": {
+              "name": "run_python",
+              "arguments": "{\"code\":\"# Example: Computing common offline metrics (Precision, Recall, F1-score)\\n# These are standard metrics used in machine learning evaluation.\\n\\ndef compute_metrics(y_true, y_pred):\\n    tp = sum((t == 1 and p == 1) for t, p in zip(y_true, y_pred))\\n    fp = sum((t == 0 and p == 1) for t, p in zip(y_true, y_pred))\\n    fn = sum((t == 1 and p == 0) for t, p in zip(y_true, y_pred))\\n    \\n    precision = tp / (tp + fp) if (tp + fp) \\u003e 0 else 0\\n    recall = tp / (tp + fn) if (tp + fn) \\u003e 0 else 0\\n    f1 = 2 * (precision * recall) / (precision + recall) if (precision + recall) \\u003e 0 else 0\\n    \\n    return {\\\"precision\\\": precision, \\\"recall\\\": recall, \\\"f1\\\": f1}\\n\\n# Sample data\\ny_true = [1, 0, 1, 1, 0, 1]\\ny_pred = [1, 0, 0, 1, 0, 1]\\n\\nmetrics = compute_metrics(y_true, y_pred)\\nprint(metrics)\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 1974,
+          "output_tokens": 322
+        }
+      }
+    },
+    "1": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_13848451119861318897",
+            "type": "function",
+            "function": {
+              "name": "final_answer",
+              "arguments": "{\"answer\":\"Offline metrics (Precision, Recall, and F1-score) were computed using Python. The results for the sample data provided are: {'precision': 1.0, 'recall': 0.75, 'f1': 0.8571428571428571}.\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2452,
+          "output_tokens": 83
+        }
+      }
+    }
+  }
+}

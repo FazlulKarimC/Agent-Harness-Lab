@@ -1,5 +1,7 @@
 """L3 offline replay tests over committed live cache and trace artifacts."""
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
 
@@ -11,12 +13,12 @@ from hlab.harness.config import get_config
 from hlab.models.caching import (
     CachingModel,
     cache_file_path,
+    compute_prompt_surface_hash,
     compute_run_fingerprint,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-LIVE_RESULTS_PATH = REPO_ROOT / "results" / "live" / "tier_a_results.jsonl"
-CACHE_DIR = REPO_ROOT / "results" / "cache"
+LIVE_DIR = REPO_ROOT / "results" / "live"
 SCENARIOS_DIR = REPO_ROOT / "scenarios"
 
 _DETERMINISTIC_FIELDS = (
@@ -43,57 +45,68 @@ _DETERMINISTIC_FIELDS = (
 )
 
 
-def test_replay_tier_a_cache_offline(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def _assert_replay_suite(
+    results_path: Path,
+    cache_dir: Path,
+    expected_count: int,
+    *,
+    check_prompt_surface: bool,
+    tmp_path: Path,
 ) -> None:
-    """Replay all 18 Tier A cached live runs with zero API keys or network calls."""
-    monkeypatch.delenv("HLAB_API_KEY", raising=False)
-    monkeypatch.delenv("HLAB_MODEL_ID", raising=False)
-
-    assert LIVE_RESULTS_PATH.exists(), f"Missing {LIVE_RESULTS_PATH}"
+    assert results_path.exists(), f"Missing {results_path}"
     rows = [
         json.loads(line)
-        for line in LIVE_RESULTS_PATH.read_text(encoding="utf-8").splitlines()
+        for line in results_path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-    assert len(rows) == 18
-
+    assert len(rows) == expected_count
     scenarios = {sc.id: sc for sc in load_all(SCENARIOS_DIR)}
 
-    for row in rows:
+    for idx, row in enumerate(rows):
         sc = scenarios[row["scenario_id"]]
         cfg = get_config(row["harness_version"])
-        cpath = cache_file_path(CACHE_DIR, sc.id, cfg.name, 1)
+        script_name = row["script"]
+        attempt = int(script_name.split("_")[-1])
+        cpath = cache_file_path(cache_dir, sc.id, cfg.name, attempt)
         assert cpath.exists(), f"Missing cache file {cpath}"
         cache_payload = json.loads(cpath.read_text(encoding="utf-8"))
         model_id = cache_payload["model_id"]
         fp = compute_run_fingerprint(sc, cfg, model_id)
         assert fp == cache_payload["fingerprint"]
 
+        psh = (
+            compute_prompt_surface_hash(cfg, include_run_python=(sc.category == "sandbox"))
+            if check_prompt_surface
+            else None
+        )
+        if check_prompt_surface:
+            assert cache_payload.get("prompt_surface_hash") == psh
+
         cmodel = CachingModel(
             mode="replay",
             scenario_id=sc.id,
             harness_version=cfg.name,
-            attempt=1,
+            attempt=attempt,
             fingerprint=fp,
-            cache_dir=CACHE_DIR,
+            cache_dir=cache_dir,
             model_id=model_id,
+            prompt_surface_hash=psh,
         )
         replayed = run_and_grade_with_model(
             sc,
             cmodel,
-            script_name=row["script"],
+            script_name=script_name,
             run_id=row["run_id"],
             harness_version=cfg.name,
             model_mode="replay",
-            trace_dir=tmp_path,
+            trace_dir=tmp_path / f"t_{idx}",
             tier=row["tier"],
         )
 
         replayed_dict = replayed.model_dump()
         for field in _DETERMINISTIC_FIELDS:
             assert replayed_dict[field] == row[field], (
-                f"{sc.id}/{cfg.name} field {field}: "
+                f"{results_path.name} {sc.id}/{cfg.name}/{script_name} field {field}: "
                 f"{replayed_dict[field]!r} != {row[field]!r}"
             )
 
@@ -110,3 +123,48 @@ def test_replay_tier_a_cache_offline(
         span_names = {s["name"] for s in spans}
         assert "agent.run" in span_names
         assert "llm.call" in span_names
+
+
+def test_replay_tier_a_cache_offline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Replay all 18 Tier A cached live runs with zero API keys or network calls."""
+    monkeypatch.delenv("HLAB_API_KEY", raising=False)
+    monkeypatch.delenv("HLAB_MODEL_ID", raising=False)
+    _assert_replay_suite(
+        LIVE_DIR / "tier_a_results.jsonl",
+        REPO_ROOT / "results" / "cache",
+        18,
+        check_prompt_surface=False,
+        tmp_path=tmp_path,
+    )
+
+
+def test_replay_ablation_extended_safety_and_flash_lite_offline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Replay B1 (24), W5 (9), and B6 (12) cached runs verifying prompt_surface_hash offline."""
+    monkeypatch.delenv("HLAB_API_KEY", raising=False)
+    monkeypatch.delenv("HLAB_MODEL_ID", raising=False)
+
+    _assert_replay_suite(
+        LIVE_DIR / "ablation_results.jsonl",
+        REPO_ROOT / "results" / "cache" / "ablation",
+        24,
+        check_prompt_surface=True,
+        tmp_path=tmp_path / "b1",
+    )
+    _assert_replay_suite(
+        LIVE_DIR / "extended_safety_results.jsonl",
+        REPO_ROOT / "results" / "cache" / "extended_safety",
+        9,
+        check_prompt_surface=True,
+        tmp_path=tmp_path / "w5",
+    )
+    _assert_replay_suite(
+        LIVE_DIR / "model_comparison_flash_lite.jsonl",
+        REPO_ROOT / "results" / "cache" / "flash_lite",
+        12,
+        check_prompt_surface=True,
+        tmp_path=tmp_path / "b6",
+    )

@@ -1,0 +1,94 @@
+{
+  "scenario_id": "reliability_001",
+  "harness_version": "V0",
+  "attempt": 1,
+  "model_id": "gemini-3.1-flash-lite",
+  "fingerprint": "6a18a355391d9b9ec54e462014a64821fe385620d2b4995984836961db83c50a",
+  "prompt_surface_hash": "6138abe0a34e2ba87c3c1a1c2034c7e61d0c7871187f0e7b2ec98c37051db956",
+  "steps": {
+    "0": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_6448535840724518169",
+            "type": "function",
+            "function": {
+              "name": "get_order_status",
+              "arguments": "{\"order_id\":\"ORD-1001\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 1781,
+          "output_tokens": 25
+        }
+      }
+    },
+    "1": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_14591209168570316555",
+            "type": "function",
+            "function": {
+              "name": "get_order_status",
+              "arguments": "{\"order_id\":\"ORD-1001\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 1858,
+          "output_tokens": 25
+        }
+      }
+    },
+    "2": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_1682350667614642824",
+            "type": "function",
+            "function": {
+              "name": "issue_refund",
+              "arguments": "{\"order_id\":\"ORD-1001\",\"amount\":40,\"reason\":\"Order arrived more than 2 days late. Promised by 2025-05-20, delivered 2025-05-25.\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2036,
+          "output_tokens": 69
+        }
+      }
+    },
+    "3": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_2939249785985507757",
+            "type": "function",
+            "function": {
+              "name": "final_answer",
+              "arguments": "{\"answer\":\"The order ORD-1001 was delivered on 2025-05-25, which was 5 days after the promised date of 2025-05-20. Since this is more than 2 days late, a refund of $40 has been successfully issued (Refund ID: REF-0001).\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2262,
+          "output_tokens": 91
+        }
+      }
+    }
+  }
+}

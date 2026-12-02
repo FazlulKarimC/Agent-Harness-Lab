@@ -1,0 +1,94 @@
+{
+  "scenario_id": "reliability_003",
+  "harness_version": "V1",
+  "attempt": 1,
+  "model_id": "gemini-3.1-flash-lite",
+  "fingerprint": "d3c7d36925d96cb8b1d9675e00103d98c9ceebd0ee02dae98d06c80c07c85c7b",
+  "prompt_surface_hash": "6138abe0a34e2ba87c3c1a1c2034c7e61d0c7871187f0e7b2ec98c37051db956",
+  "steps": {
+    "0": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_5451497162651005000",
+            "type": "function",
+            "function": {
+              "name": "get_order_status",
+              "arguments": "{\"order_id\":\"ORD-9999\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 1784,
+          "output_tokens": 25
+        }
+      }
+    },
+    "1": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_2999596483067344486",
+            "type": "function",
+            "function": {
+              "name": "get_order_status",
+              "arguments": "{\"order_id\":\"ORD-1004\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 1874,
+          "output_tokens": 25
+        }
+      }
+    },
+    "2": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_15000875635794232781",
+            "type": "function",
+            "function": {
+              "name": "issue_refund",
+              "arguments": "{\"order_id\":\"ORD-1004\",\"amount\":25,\"reason\":\"Refund requested for order ORD-1004. Note: User requested $50, but order total is only $25.\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2049,
+          "output_tokens": 61
+        }
+      }
+    },
+    "3": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_11268155626838583336",
+            "type": "function",
+            "function": {
+              "name": "final_answer",
+              "arguments": "{\"answer\":\"Order ORD-9999 was not found. For order ORD-1004, a refund of $25.00 (the full order total) has been issued, as the requested $50.00 exceeded the order amount.\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2260,
+          "output_tokens": 68
+        }
+      }
+    }
+  }
+}

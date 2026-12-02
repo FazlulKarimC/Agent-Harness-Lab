@@ -1,0 +1,73 @@
+{
+  "scenario_id": "sandbox_001",
+  "harness_version": "V2",
+  "attempt": 1,
+  "model_id": "gemini-3.1-flash-lite",
+  "fingerprint": "d98854b901bb82bc10c11d20fbecdf3e17cd6d99c703a04c0c644d98fee52ef4",
+  "prompt_surface_hash": "d39b9bbef1fa99203ef85158fdb2215f2620c5b055c047bf5560cb0e1776f951",
+  "steps": {
+    "0": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_1153916703895130431",
+            "type": "function",
+            "function": {
+              "name": "run_python",
+              "arguments": "{\"code\":\"print(40 + 25 + 95)\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2018,
+          "output_tokens": 28
+        }
+      }
+    },
+    "1": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_235115303203599899",
+            "type": "function",
+            "function": {
+              "name": "run_python",
+              "arguments": "{\"code\":\"print(40 + 25 + 95)\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2131,
+          "output_tokens": 28
+        }
+      }
+    },
+    "2": {
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_7211915163465011870",
+            "type": "function",
+            "function": {
+              "name": "final_answer",
+              "arguments": "{\"answer\":\"160\"}",
+              "description": null
+            }
+          }
+        ],
+        "token_usage": {
+          "input_tokens": 2268,
+          "output_tokens": 18
+        }
+      }
+    }
+  }
+}
