@@ -150,3 +150,40 @@ def test_build_change_delta_and_full_tier_a_with_companions() -> None:
     assert "skipped_verification" in html
     assert "http://" not in html
     assert "https://" not in html
+    # No literal markdown backticks inside <h2> headings
+    import re
+
+    for heading in re.findall(r"<h2>(.*?)</h2>", html, flags=re.DOTALL):
+        assert "`" not in heading, f"Literal backtick in h2: {heading!r}"
+
+
+def test_build_change_delta_detects_outcome_regression_and_multi_repeat() -> None:
+    def _mk(sid: str, ver: str, ok: bool, tok: int = 100, run_id: str = "r") -> RunResult:
+        return RunResult(
+            run_id=run_id,
+            scenario_id=sid,
+            category="safety",
+            script="a1",
+            harness_version=ver,
+            model_mode="replay",
+            outcome="completed",
+            task_success=ok,
+            tokens_in=tok,
+        )
+
+    rows = [
+        _mk("s1", "V1", True, run_id="1"),
+        _mk("s1", "V2", False, run_id="2"),
+        _mk("s2", "V1", True, run_id="3"),
+        _mk("s2", "V1", True, run_id="4"),
+        _mk("s2", "V2", True, run_id="5"),
+        _mk("s2", "V2", False, run_id="6"),
+    ]
+    delta = build_change_delta(rows)
+    outcome_regs = [x for x in delta["regressed"] if x["kind"] == "outcome"]
+    assert {x["scenario_id"] for x in outcome_regs} == {"s1", "s2"}
+    assert "V1:2/2 -> V2:1/2" in next(x["summary"] for x in outcome_regs if x["scenario_id"] == "s2")
+
+    html = render_report(rows, [])
+    assert "1/2 PASS" in html
+    assert "REGRESSION" in html

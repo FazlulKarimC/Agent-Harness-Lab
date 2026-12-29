@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable
 from typing import Any
 
@@ -106,6 +107,52 @@ class RunPythonTool(_GatewayTool):
 
     def forward(self, code: str) -> str:
         return self.gateway.execute(self.name, {"code": code}, self.impl)
+
+
+def build_gateway_tool(
+    *,
+    name: str,
+    description: str,
+    inputs: dict[str, dict[str, Any]],
+    output_type: str = "string",
+    gateway: ToolGateway,
+    impl: Callable[..., str],
+) -> Tool:
+    """Dynamically construct a smolagents Tool subclass routed through ToolGateway."""
+    params = [inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    for param_name, spec in inputs.items():
+        default = None if spec.get("nullable") else inspect.Parameter.empty
+        params.append(
+            inspect.Parameter(
+                param_name,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                default=default,
+            )
+        )
+    sig = inspect.Signature(parameters=params)
+
+    def _forward(self: _GatewayTool, *args: Any, **kwargs: Any) -> str:
+        bound = sig.bind(self, *args, **kwargs)
+        bound.apply_defaults()
+        call_args = {k: v for k, v in bound.arguments.items() if k != "self"}
+        return self.gateway.execute(self.name, call_args, self.impl)
+
+    _forward.__signature__ = sig  # type: ignore[attr-defined]
+    _forward.__name__ = "forward"
+
+    safe_cls_name = f"Dynamic_{name.replace('-', '_')}_Tool"
+    tool_cls = type(
+        safe_cls_name,
+        (_GatewayTool,),
+        {
+            "name": name,
+            "description": description or f"External tool {name}",
+            "inputs": dict(inputs),
+            "output_type": output_type,
+            "forward": _forward,
+        },
+    )
+    return tool_cls(gateway=gateway, impl=impl)
 
 
 def build_tools(

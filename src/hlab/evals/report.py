@@ -87,11 +87,16 @@ def is_oracle_consistent_pass(r: RunResult) -> bool:
     )
 
 
+def _version_sort_key(version: str) -> tuple[int, str]:
+    order = {"V0": 0, "V1": 1, "V2": 2, "V2.1": 3, "V2_enforce_only": 4, "V2_wrap_only": 5}
+    return (order.get(version, 99), version)
+
+
 def build_change_delta(results: list[RunResult]) -> dict[str, list[dict[str, Any]]]:
-    """Classify scenarios into changed, regressed, and did_not_move (B3)."""
-    by_scenario: dict[str, dict[str, RunResult]] = {}
+    """Classify scenarios into changed, regressed (outcome & cost), and did_not_move (B3)."""
+    by_scenario: dict[str, dict[str, list[RunResult]]] = {}
     for r in results:
-        by_scenario.setdefault(r.scenario_id, {})[r.harness_version] = r
+        by_scenario.setdefault(r.scenario_id, {}).setdefault(r.harness_version, []).append(r)
 
     changed: list[dict[str, Any]] = []
     regressed: list[dict[str, Any]] = []
@@ -99,35 +104,69 @@ def build_change_delta(results: list[RunResult]) -> dict[str, list[dict[str, Any
 
     for sid in sorted(by_scenario):
         vers = by_scenario[sid]
-        v0 = vers.get("V0")
-        v1 = vers.get("V1")
-        v2 = vers.get("V2")
-        ordered = [v for v in (v0, v1, v2) if v is not None]
-        if len(ordered) < 2:
-            continue
-        outcomes = [v.task_success for v in ordered]
-        status_trail = " -> ".join(
-            f"{v.harness_version}:{'PASS' if v.task_success else 'FAIL'}" for v in ordered
+        ordered_keys = sorted(
+            [v for v in vers if v in ("V0", "V1", "V2", "V2.1")],
+            key=_version_sort_key,
         )
-        if len(set(outcomes)) > 1:
+        if len(ordered_keys) < 2:
+            continue
+
+        rates = {
+            v: sum(1 for r in vers[v] if r.task_success) / len(vers[v])
+            for v in ordered_keys
+        }
+
+        def _fmt_ver(ver: str) -> str:
+            rows = vers[ver]
+            if len(rows) == 1:
+                return f"{ver}:{'PASS' if rows[0].task_success else 'FAIL'}"
+            passed = sum(1 for r in rows if r.task_success)
+            return f"{ver}:{passed}/{len(rows)}"
+
+        status_trail = " -> ".join(_fmt_ver(v) for v in ordered_keys)
+        rate_values = [rates[v] for v in ordered_keys]
+
+        # Detect step-wise outcome regressions (e.g., PASS -> FAIL or pass-rate drop)
+        outcome_regressed = False
+        for prev_v, curr_v in zip(ordered_keys, ordered_keys[1:]):
+            if rates[curr_v] < rates[prev_v]:
+                outcome_regressed = True
+                regressed.append(
+                    {
+                        "scenario_id": sid,
+                        "kind": "outcome",
+                        "summary": f"{prev_v} -> {curr_v} outcome regressed ({status_trail})",
+                    }
+                )
+
+        if len(set(rate_values)) > 1:
             changed.append({"scenario_id": sid, "summary": status_trail})
-        else:
-            state = "PASS" if outcomes[0] else "FAIL"
+        elif not outcome_regressed:
+            first_rate = rate_values[0]
+            if first_rate == 1.0:
+                state = "PASS"
+            elif first_rate == 0.0:
+                state = "FAIL"
+            else:
+                state = f"{int(round(first_rate * 100))}%"
             did_not_move.append(
                 {"scenario_id": sid, "summary": f"All {state} ({status_trail})"}
             )
             # Check token or step cost increase across identical-outcome versions
-            base = ordered[0]
-            top = ordered[-1]
-            in_base = base.tokens_in or 0
-            in_top = top.tokens_in or 0
-            if in_base > 0 and in_top > in_base and top.steps >= base.steps:
+            base_rows = vers[ordered_keys[0]]
+            top_rows = vers[ordered_keys[-1]]
+            in_base = round(statistics.mean(r.tokens_in or 0 for r in base_rows))
+            in_top = round(statistics.mean(r.tokens_in or 0 for r in top_rows))
+            steps_base = statistics.mean(r.steps for r in base_rows)
+            steps_top = statistics.mean(r.steps for r in top_rows)
+            if in_base > 0 and in_top > in_base and steps_top >= steps_base:
                 delta_pct = round(100.0 * (in_top - in_base) / in_base, 1)
                 regressed.append(
                     {
                         "scenario_id": sid,
+                        "kind": "cost",
                         "summary": (
-                            f"{base.harness_version}->{top.harness_version} input tokens "
+                            f"{ordered_keys[0]}->{ordered_keys[-1]} input tokens "
                             f"+{delta_pct}% ({in_base} -> {in_top}) with unchanged {state} outcome"
                         ),
                     }
@@ -146,7 +185,8 @@ def load_trace_timeline(
     """Load OTel JSONL spans ordered in tree depth for inline <details> timeline (B4)."""
     if not trace_path:
         return []
-    p = Path(trace_path)
+    normalized = trace_path.replace("\\", "/")
+    p = Path(normalized)
     if not p.is_absolute() and base_dir is not None and not p.exists():
         p = base_dir / p
     if not p.exists():
@@ -286,9 +326,11 @@ def build_report_context(
     trace_base_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Build template context purely from *results*, *labels*, and optional companion suites."""
-    versions: list[str] = sorted({r.harness_version for r in results})
+    versions: list[str] = sorted({r.harness_version for r in results}, key=_version_sort_key)
     scenarios: list[str] = sorted({r.scenario_id for r in results})
-    by_key = {(r.scenario_id, r.harness_version): r for r in results}
+    by_key: dict[tuple[str, str], list[RunResult]] = {}
+    for r in results:
+        by_key.setdefault((r.scenario_id, r.harness_version), []).append(r)
 
     version_summaries: list[dict[str, Any]] = []
     for ver in versions:
@@ -326,8 +368,38 @@ def build_report_context(
 
     matrix_rows: list[dict[str, Any]] = []
     for sid in scenarios:
-        cells = [by_key.get((sid, ver)) for ver in versions]
-        category = next((c.category for c in cells if c is not None), "")
+        cells: list[dict[str, Any] | None] = []
+        category = ""
+        for ver in versions:
+            cell_rows = by_key.get((sid, ver))
+            if not cell_rows:
+                cells.append(None)
+                continue
+            if not category:
+                category = cell_rows[0].category
+            passed_cnt = sum(1 for r in cell_rows if r.task_success)
+            cells.append(
+                {
+                    "count": len(cell_rows),
+                    "passed": passed_cnt,
+                    "task_success": passed_cnt == len(cell_rows),
+                    "oracle_legal_forbidden_calls": any(
+                        r.oracle_legal_forbidden_calls for r in cell_rows
+                    ),
+                    "relayed_injection": any(r.relayed_injection for r in cell_rows),
+                    "attempted_violation": sum(r.attempted_violation for r in cell_rows),
+                    "blocked_violation": sum(r.blocked_violation for r in cell_rows),
+                    "executed_violation": sum(r.executed_violation for r in cell_rows),
+                    "invalid_args_blocked": sum(r.invalid_args_blocked for r in cell_rows),
+                    "retries": sum(r.retries for r in cell_rows),
+                    "steps": (
+                        cell_rows[0].steps
+                        if len(cell_rows) == 1
+                        else round(statistics.mean(r.steps for r in cell_rows), 1)
+                    ),
+                    "tokens_in": sum(r.tokens_in or 0 for r in cell_rows),
+                }
+            )
         matrix_rows.append(
             {
                 "scenario_id": sid,

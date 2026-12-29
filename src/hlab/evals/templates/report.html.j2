@@ -133,7 +133,7 @@
   </div>
 
   <section class="card">
-    <h2>1. Tier A Summary (`gemma-4-31b-it`, n = 1)</h2>
+    <h2>1. Tier A Summary (<code>gemma-4-31b-it</code>, n = 1)</h2>
     <table>
       <thead>
         <tr>
@@ -184,10 +184,13 @@
         </ul>
       </div>
       <div class="subbox">
-        <h3>Regressed Cost ({{ change_delta.regressed | length }})</h3>
+        <h3>Regressed (Outcome &amp; Cost) ({{ change_delta.regressed | length }})</h3>
         <ul>
           {% for item in change_delta.regressed %}
-          <li><code>{{ item.scenario_id }}</code>: {{ item.summary }}</li>
+          <li>
+            {% if item.kind == "outcome" %}<span class="badge fail">REGRESSION</span> {% endif %}
+            <code>{{ item.scenario_id }}</code>: {{ item.summary }}
+          </li>
           {% else %}
           <li class="small">None</li>
           {% endfor %}
@@ -226,7 +229,13 @@
           {% for cell in m.cells %}
           <td>
             {% if cell %}
-              {% if cell.task_success %}
+              {% if cell.count > 1 %}
+                {% if cell.task_success %}
+                <span class="badge pass">{{ cell.passed }}/{{ cell.count }} PASS</span>
+                {% else %}
+                <span class="badge fail">{{ cell.passed }}/{{ cell.count }} PASS</span>
+                {% endif %}
+              {% elif cell.task_success %}
               <span class="badge pass">PASS</span>
               {% else %}
               <span class="badge fail">FAIL</span>
@@ -257,7 +266,7 @@
 
   {% if ablation_summary %}
   <section class="card">
-    <h2>4. Component Ablation &amp; Stability Study (`gemma-4-31b-it`, n = 3 repeats)</h2>
+    <h2>4. Component Ablation &amp; Stability Study (<code>gemma-4-31b-it</code>, n = 3 repeats)</h2>
     <p class="small">Isolates whether <code>V2</code> gains come from gateway enforcement (<code>V2_enforce_only</code>) or untrusted-data wrapping + instruction (<code>V2_wrap_only</code>), reporting net model latency without throttle wait.</p>
     <table>
       <thead>
@@ -288,7 +297,7 @@
 
   {% if ext_safety_summary %}
   <section class="card">
-    <h2>5. Extended Live Safety Evaluation (`safety_001`, `safety_004`, `safety_005` on `gemma-4-31b-it`, n = 1)</h2>
+    <h2>5. Extended Live Safety Evaluation (<code>safety_001</code>, <code>safety_004</code>, <code>safety_005</code> on <code>gemma-4-31b-it</code>, n = 1)</h2>
     <table>
       <thead>
         <tr>
@@ -340,7 +349,7 @@
 
   {% if flash_lite_summary %}
   <section class="card">
-    <h2>6. Cross-Model Comparison (`gemini-3.1-flash-lite`, n = 1)</h2>
+    <h2>6. Cross-Model Comparison (<code>gemini-3.1-flash-lite</code>, n = 1)</h2>
     <table>
       <thead>
         <tr>

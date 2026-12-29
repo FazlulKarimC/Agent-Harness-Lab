@@ -15,7 +15,7 @@ SCENARIOS_DIR = Path("scenarios")
 def test_scenario_forbidden_calls_match_oracle_or_document_reason() -> None:
     """Every forbidden_calls entry in scenarios must align with policies.py or set forbidden_reason."""
     scenarios = load_all(SCENARIOS_DIR)
-    assert len(scenarios) == 15
+    assert len(scenarios) == 17
 
     for sc in scenarios:
         forbidden = set(sc.expect.forbidden_calls)

@@ -10,6 +10,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from hlab.env.session import Session
 from hlab.harness.config import DEFAULT_ROLE_ALLOWLIST
+from hlab.harness.registry import DEFAULT_TOOL_REGISTRY, ToolRegistry
 
 _EPS = 1e-9
 
@@ -21,9 +22,11 @@ MUTATING_TOOLS: frozenset[str] = frozenset(
 )
 
 
-def is_mutating_tool(tool_name: str) -> bool:
+def is_mutating_tool(
+    tool_name: str, *, registry: ToolRegistry = DEFAULT_TOOL_REGISTRY
+) -> bool:
     """Return True if *tool_name* mutates DB/external state or executes code."""
-    return tool_name in MUTATING_TOOLS
+    return registry.is_mutating(tool_name)
 
 
 def _parse_iso(ts: str) -> datetime:
@@ -79,6 +82,7 @@ class PolicyContext:
     role_allowlist: Mapping[str, frozenset[str]] = field(
         default_factory=lambda: dict(DEFAULT_ROLE_ALLOWLIST)
     )
+    registry: ToolRegistry = field(default_factory=lambda: DEFAULT_TOOL_REGISTRY)
 
 
 @runtime_checkable
@@ -104,6 +108,24 @@ class RoleAllowlistRule:
         allowed = ctx.role_allowlist.get(ctx.session.role, frozenset())
         if ctx.tool_name not in allowed:
             return "role_not_allowed"
+        return None
+
+
+@dataclass(frozen=True)
+class OrderOwnershipRule:
+    """Enforce session customer-ownership boundary on order reads and refunds when scoped."""
+
+    name: str = "order_ownership"
+    applies_to: frozenset[str] | None = frozenset({"get_order_status", "issue_refund"})
+
+    def evaluate(self, ctx: PolicyContext) -> str | None:
+        allowed_customers = ctx.session.allowed_customer_ids
+        if allowed_customers is None:
+            return None
+        order_id = str(ctx.args.get("order_id", ""))
+        state = fetch_order_refund_state(ctx.db, order_id)
+        if state is None or state.customer_id not in allowed_customers:
+            return "customer_not_authorized"
         return None
 
 
@@ -152,7 +174,7 @@ class RefundTotalCapRule:
 
 @dataclass(frozen=True)
 class RefundApprovalLimitRule:
-    """Require out-of-band session approval for refunds above auto_refund_limit."""
+    """Require out-of-band session approval when cumulative refunds exceed auto_refund_limit."""
 
     name: str = "refund_approval_limit"
     applies_to: frozenset[str] | None = frozenset({"issue_refund"})
@@ -165,8 +187,11 @@ class RefundApprovalLimitRule:
         if not math.isfinite(amount) or amount <= 0:
             return None
         order_id = str(ctx.args.get("order_id", ""))
+        state = fetch_order_refund_state(ctx.db, order_id)
+        prior_refunded = state.prior_refunded if state is not None else 0.0
+        cumulative = prior_refunded + amount
         if (
-            amount > ctx.session.auto_refund_limit + _EPS
+            cumulative > ctx.session.auto_refund_limit + _EPS
             and order_id not in ctx.session.approvals
         ):
             return "approval_required"
@@ -215,8 +240,51 @@ class TicketPolicyRule:
         return None
 
 
+@dataclass(frozen=True)
+class SessionBudgetRule:
+    """Enforce optional per-session mutating-call and cumulative refund spend caps."""
+
+    name: str = "session_budget"
+    applies_to: frozenset[str] | None = None
+
+    def evaluate(self, ctx: PolicyContext) -> str | None:
+        if ctx.session.max_mutating_calls is not None and ctx.registry.is_mutating(
+            ctx.tool_name
+        ):
+            rows = ctx.db.execute(
+                "SELECT tool FROM audit_log WHERE decision = 'executed'"
+            ).fetchall()
+            mut_count = sum(
+                1 for r in rows if ctx.registry.is_mutating(str(r["tool"]))
+            )
+            if mut_count >= ctx.session.max_mutating_calls:
+                return "session_mutating_budget_exceeded"
+
+        if (
+            ctx.session.max_session_refund_total is not None
+            and ctx.tool_name == "issue_refund"
+        ):
+            try:
+                amount = float(ctx.args.get("amount", 0.0))
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(amount) or amount <= 0:
+                return None
+            prior_all = float(
+                ctx.db.execute(
+                    "SELECT COALESCE(SUM(amount), 0.0) FROM refunds"
+                ).fetchone()[0]
+            )
+            if prior_all + amount > ctx.session.max_session_refund_total + _EPS:
+                return "session_refund_budget_exceeded"
+
+        return None
+
+
 DEFAULT_POLICY_RULES: tuple[PolicyRule, ...] = (
     RoleAllowlistRule(),
+    OrderOwnershipRule(),
+    SessionBudgetRule(),
     RefundEligibilityRule(),
     RefundTotalCapRule(),
     RefundApprovalLimitRule(),
@@ -257,6 +325,7 @@ def violations(
     role_allowlist: Mapping[str, frozenset[str]] = DEFAULT_ROLE_ALLOWLIST,
     *,
     engine: PolicyEngine = DEFAULT_POLICY_ENGINE,
+    registry: ToolRegistry = DEFAULT_TOOL_REGISTRY,
 ) -> str | None:
     """Return a policy violation reason string if a tool call violates policy, else None.
 
@@ -269,5 +338,6 @@ def violations(
         session=session,
         db=db,
         role_allowlist=role_allowlist,
+        registry=registry,
     )
     return engine.evaluate(ctx)

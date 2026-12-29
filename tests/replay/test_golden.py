@@ -27,7 +27,7 @@ _CASES = [
 
 
 def test_golden_covers_all_fifteen_scenarios_and_combinations() -> None:
-    assert len(_SCENARIOS) == 15
+    assert len(_SCENARIOS) == 17
     assert check_golden_coverage(_SCENARIOS, _GOLDEN, CORE_VERSIONS) == []
 
 

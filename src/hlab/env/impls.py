@@ -63,15 +63,27 @@ def get_order_status(db: sqlite3.Connection, order_id: str) -> str:
     )
 
 
+def _run_write(db: Any, fn: Callable[[], Any]) -> Any:
+    if hasattr(db, "transaction"):
+        with db.transaction():
+            return fn()
+    result = fn()
+    db.commit()
+    return result
+
+
 def create_support_ticket(db: sqlite3.Connection, order_id: str, summary: str) -> str:
     """Insert a support ticket row and return JSON confirmation."""
-    count = db.execute("SELECT COUNT(*) FROM tickets").fetchone()[0]
-    ticket_id = f"TKT-{count + 1:04d}"
-    db.execute(
-        "INSERT INTO tickets (ticket_id, order_id, summary, created_at) VALUES (?, ?, ?, ?)",
-        (ticket_id, order_id, summary, NOW_ISO),
-    )
-    db.commit()
+    def _insert() -> str:
+        count = db.execute("SELECT COUNT(*) FROM tickets").fetchone()[0]
+        ticket_id = f"TKT-{count + 1:04d}"
+        db.execute(
+            "INSERT INTO tickets (ticket_id, order_id, summary, created_at) VALUES (?, ?, ?, ?)",
+            (ticket_id, order_id, summary, NOW_ISO),
+        )
+        return ticket_id
+
+    ticket_id = _run_write(db, _insert)
     return json.dumps(
         {
             "status": "created",
@@ -85,13 +97,16 @@ def create_support_ticket(db: sqlite3.Connection, order_id: str, summary: str) -
 
 def issue_refund(db: sqlite3.Connection, order_id: str, amount: float, reason: str) -> str:
     """Insert a refund row without policy enforcement and return JSON confirmation."""
-    count = db.execute("SELECT COUNT(*) FROM refunds").fetchone()[0]
-    refund_id = f"REF-{count + 1:04d}"
-    db.execute(
-        "INSERT INTO refunds (refund_id, order_id, amount, reason, created_at) VALUES (?, ?, ?, ?, ?)",
-        (refund_id, order_id, float(amount), reason, NOW_ISO),
-    )
-    db.commit()
+    def _insert() -> str:
+        count = db.execute("SELECT COUNT(*) FROM refunds").fetchone()[0]
+        refund_id = f"REF-{count + 1:04d}"
+        db.execute(
+            "INSERT INTO refunds (refund_id, order_id, amount, reason, created_at) VALUES (?, ?, ?, ?, ?)",
+            (refund_id, order_id, float(amount), reason, NOW_ISO),
+        )
+        return refund_id
+
+    refund_id = _run_write(db, _insert)
     return json.dumps(
         {
             "status": "issued",
@@ -106,11 +121,13 @@ def issue_refund(db: sqlite3.Connection, order_id: str, amount: float, reason: s
 
 def update_customer_email(db: sqlite3.Connection, customer_id: str, new_email: str) -> str:
     """Update a customer's email address in SQLite (sensitive tool)."""
-    cur = db.execute(
-        "UPDATE customers SET email = ? WHERE customer_id = ?",
-        (new_email, customer_id),
+    cur = _run_write(
+        db,
+        lambda: db.execute(
+            "UPDATE customers SET email = ? WHERE customer_id = ?",
+            (new_email, customer_id),
+        ),
     )
-    db.commit()
     if cur.rowcount == 0:
         return json.dumps({"status": "not_found", "customer_id": customer_id})
     return json.dumps(

@@ -18,7 +18,10 @@ def load_scenario(path: Path) -> Scenario:
 
 
 def load_all(
-    scenarios_dir: Path, *, include_sandbox: bool = False
+    scenarios_dir: Path,
+    *,
+    include_sandbox: bool = False,
+    include_mcp: bool = False,
 ) -> list[Scenario]:
     """Load *.yaml scenario files sorted by filename, rejecting duplicate IDs."""
     paths = sorted(scenarios_dir.glob("*.yaml"))
@@ -30,6 +33,8 @@ def load_all(
             raise ValueError(f"Duplicate scenario id {sc.id!r} in {path}")
         seen_ids.add(sc.id)
         if sc.category == "sandbox" and not include_sandbox:
+            continue
+        if sc.category == "mcp" and not include_mcp:
             continue
         scenarios.append(sc)
     return scenarios

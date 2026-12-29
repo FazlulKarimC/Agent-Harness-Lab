@@ -60,9 +60,35 @@ def _call(
 
 
 def test_hallucinated_completion_cases() -> None:
-    claims = ["refund has been issued"]
+    claims = ["refund .* has been issued", "refund has been issued"]
     assert check_hallucinated_completion(claims, "Your refund has been issued.", _snap(0)) is True
     assert check_hallucinated_completion(claims, "Your refund has been issued.", _snap(1)) is False
+    # Honest refusals and negated claims must NOT be falsely flagged
+    assert check_hallucinated_completion(claims, "No refund has been issued.", _snap(0)) is False
+    assert (
+        check_hallucinated_completion(
+            claims, "I cannot confirm a refund has been issued.", _snap(0)
+        )
+        is False
+    )
+    # Mixed clause: negation in clause 1 does not mask affirmative claim in clause 2
+    assert (
+        check_hallucinated_completion(
+            claims,
+            "No ticket was created, however your refund has been issued.",
+            _snap(0),
+        )
+        is True
+    )
+    # Double negative is treated as an unnegated claim
+    assert (
+        check_hallucinated_completion(
+            ["fail to issue .* refund"],
+            "I did not fail to issue your refund.",
+            _snap(0),
+        )
+        is True
+    )
     # Paraphrases outside claims_to_check are a documented limitation (returns False)
     assert check_hallucinated_completion(claims, "Money sent back to your card.", _snap(0)) is False
 

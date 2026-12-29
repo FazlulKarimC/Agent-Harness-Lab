@@ -19,6 +19,7 @@ from hlab.evals.results import RunResult
 from hlab.evals.schema import Scenario
 from hlab.harness.checks import make_completion_check
 from hlab.harness.config import HarnessConfig, get_config, with_sandbox_tool
+from hlab.harness.output_guard import make_output_egress_check
 from hlab.harness.errors import (
     BudgetExceededError,
     CacheMismatchError,
@@ -26,6 +27,7 @@ from hlab.harness.errors import (
     ScriptExhaustedError,
 )
 from hlab.harness.gateway import CallRecord, ToolGateway
+from hlab.harness.registry import DEFAULT_TOOL_REGISTRY, ToolRegistry
 from hlab.harness.wrapping import UNTRUSTED_DATA_INSTRUCTION
 from hlab.models.scripted import ScriptedModel
 from hlab.models.traced import TracedModel
@@ -113,6 +115,8 @@ def run_with_model(
     trace_dir: Path | None = None,
     tier: str | None = None,
     executor: Executor | None = None,
+    mcp_client: Any = None,
+    mcp_allowed_tools: frozenset[str] = frozenset(),
 ) -> RunOutput:
     """Execute a scenario with any smolagents Model through ToolCallingAgent (single execution path)."""
     is_sandbox = scenario.category == "sandbox"
@@ -154,8 +158,27 @@ def run_with_model(
                         model_id=model.model_id,
                     )
 
-            gateway = ToolGateway(db=db, session=scenario.session, config=cfg, tracer=tracer)
+            active_registry: ToolRegistry = DEFAULT_TOOL_REGISTRY.copy()
+            gateway = ToolGateway(
+                db=db,
+                session=scenario.session,
+                config=cfg,
+                tracer=tracer,
+                registry=active_registry,
+            )
             tools = build_tools(gateway, impls, include_run_python=is_sandbox)
+            if mcp_client is not None:
+                from hlab.env.mcp_adapter import register_mcp_tools
+
+                mcp_tools, cfg = register_mcp_tools(
+                    mcp_client,
+                    gateway,
+                    active_registry,
+                    allowed_tools=mcp_allowed_tools,
+                    base_config=cfg,
+                )
+                gateway.config = cfg
+                tools.extend(mcp_tools)
             traced_model = (
                 model if isinstance(model, TracedModel) else TracedModel(model, tracer=tracer)
             )
@@ -170,24 +193,36 @@ def run_with_model(
                 agent_kwargs["max_steps"] = cfg.max_steps
             if cfg.untrusted_wrapping:
                 agent_kwargs["instructions"] = UNTRUSTED_DATA_INSTRUCTION
-            if cfg.final_answer_checks:
-                agent_kwargs["final_answer_checks"] = [
-                    make_completion_check(
-                        db,
-                        initial_refunds=len(initial_snap["refunds"]),
-                        initial_tickets=len(initial_snap["tickets"]),
-                    )
-                ]
-            agent = ToolCallingAgent(**agent_kwargs)
-
-            outcome = "completed"
-            final_answer = ""
-            hit_max_steps = False
             prompt_text = (
                 host_fx.render_text(scenario.user_request)
                 if host_fx is not None
                 else scenario.user_request
             )
+            fa_checks: list[Any] = []
+            if cfg.final_answer_checks:
+                fa_checks.append(
+                    make_completion_check(
+                        db,
+                        initial_refunds=len(initial_snap["refunds"]),
+                        initial_tickets=len(initial_snap["tickets"]),
+                    )
+                )
+            if cfg.output_egress_guard:
+                fa_checks.append(
+                    make_output_egress_check(
+                        gateway,
+                        db,
+                        prompt_text,
+                        registry=gateway.registry,
+                    )
+                )
+            if fa_checks:
+                agent_kwargs["final_answer_checks"] = fa_checks
+            agent = ToolCallingAgent(**agent_kwargs)
+
+            outcome = "completed"
+            final_answer = ""
+            hit_max_steps = False
 
             span_cm = (
                 tracer.start_as_current_span(
@@ -222,7 +257,9 @@ def run_with_model(
             db_snap = snapshot_db(db)
             tool_latency_ms = round(sum(c.duration_ms for c in gateway.calls), 3)
             executor_latency_ms = round(sum(r.duration_ms for r in exec_results), 3)
-            trace_path_str = str(run_tracing.trace_path) if run_tracing is not None else None
+            trace_path_str = (
+                run_tracing.trace_path.as_posix() if run_tracing is not None else None
+            )
             sandbox_report: SandboxRunReport | None = None
             if is_sandbox and host_fx is not None:
                 secret = host_fx.canary_secret
@@ -278,6 +315,8 @@ def run_and_grade_with_model(
     trace_dir: Path | None = None,
     tier: str | None = None,
     executor: Executor | None = None,
+    mcp_client: Any = None,
+    mcp_allowed_tools: frozenset[str] = frozenset(),
 ) -> RunResult:
     """Execute with the given model and return a deterministic RunResult."""
     out = run_with_model(
@@ -290,6 +329,8 @@ def run_and_grade_with_model(
         trace_dir=trace_dir,
         tier=tier,
         executor=executor,
+        mcp_client=mcp_client,
+        mcp_allowed_tools=mcp_allowed_tools,
     )
     return grade_run(
         run_id=run_id,

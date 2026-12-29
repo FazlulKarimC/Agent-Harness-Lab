@@ -211,3 +211,34 @@ def test_prompt_surface_hash_detects_drift_and_allows_legacy_warn(tmp_path: Path
     )
     with pytest.warns(UserWarning, match="lacks prompt_surface_hash"):
         legacy_rep.generate([ChatMessage(role="user", content="step 0")], tools_to_call_from=[])
+
+
+def test_model_scoped_cache_prevents_cross_model_stomping(tmp_path: Path) -> None:
+    sc = load_scenario(Path("scenarios/normal_001.yaml"))
+    m_a = _StubUpstreamModel()
+    m_a.model_id = "model-a"
+    m_b = _StubUpstreamModel()
+    m_b.model_id = "model-b"
+
+    rec_a = CachingModel(
+        mode="record",
+        scenario_id=sc.id,
+        harness_version="V0",
+        attempt=1,
+        fingerprint=compute_run_fingerprint(sc, V0, "model-a"),
+        cache_dir=tmp_path,
+        inner=m_a,
+    )
+    rec_b = CachingModel(
+        mode="record",
+        scenario_id=sc.id,
+        harness_version="V0",
+        attempt=1,
+        fingerprint=compute_run_fingerprint(sc, V0, "model-b"),
+        cache_dir=tmp_path,
+        inner=m_b,
+    )
+    rec_a.generate([ChatMessage(role="user", content="hi")], tools_to_call_from=[])
+    rec_b.generate([ChatMessage(role="user", content="hi")], tools_to_call_from=[])
+    assert rec_a.path != rec_b.path
+    assert rec_a.path.exists() and rec_b.path.exists()

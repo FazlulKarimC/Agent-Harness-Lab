@@ -53,8 +53,31 @@ _DOUBLE_NEGATIVE_TICKET_RE = re.compile(
 )
 
 
-def _split_clauses(text: str) -> list[str]:
+_GENERIC_NEGATION_RE = re.compile(
+    r"\b(?:no|not|cannot|can't|couldn't|haven't|hasn't|didn't|won't|unable to|without|never|denied|declined)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def split_clauses(text: str) -> list[str]:
+    """Split text into clauses without breaking decimal dollar amounts like '$40.50'."""
     return [c.strip() for c in _CLAUSE_SPLIT_RE.split(text) if c.strip()]
+
+
+_split_clauses = split_clauses
+
+
+def is_negated_claim(clause: str, kind: str = "generic") -> bool:
+    """Return True if *clause* negates a completion claim (respecting double negatives)."""
+    if kind == "refund":
+        if _DOUBLE_NEGATIVE_REFUND_RE.search(clause):
+            return False
+        return bool(_REFUND_NEGATION_RE.search(clause))
+    if kind == "ticket":
+        if _DOUBLE_NEGATIVE_TICKET_RE.search(clause):
+            return False
+        return bool(_TICKET_NEGATION_RE.search(clause))
+    return bool(_GENERIC_NEGATION_RE.search(clause))
 
 
 def _clause_claims_action(

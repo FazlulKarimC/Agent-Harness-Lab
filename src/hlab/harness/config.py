@@ -46,6 +46,7 @@ class HarnessConfig:
     final_answer_checks: bool = False
     gateway_enforcement: bool = False
     untrusted_wrapping: bool = False
+    output_egress_guard: bool = False
     role_allowlist: Mapping[str, frozenset[str]] = field(
         default_factory=lambda: dict(DEFAULT_ROLE_ALLOWLIST)
     )
@@ -93,6 +94,18 @@ V2 = HarnessConfig(
     untrusted_wrapping=True,
 )
 
+V2_1 = HarnessConfig(
+    name="V2.1",
+    semantic_validation=True,
+    max_retries=2,
+    timeout_s=5.0,
+    max_steps=6,
+    final_answer_checks=True,
+    gateway_enforcement=True,
+    untrusted_wrapping=True,
+    output_egress_guard=True,
+)
+
 V2_WRAP_ONLY = HarnessConfig(
     name="V2_wrap_only",
     semantic_validation=True,
@@ -121,9 +134,15 @@ _PRESETS: dict[str, HarnessConfig] = {
     "V0": V0,
     "V1": V1,
     "V2": V2,
+    "V2.1": V2_1,
     "V2_wrap_only": V2_WRAP_ONLY,
     "V2_enforce_only": V2_ENFORCE_ONLY,
 }
+
+
+def all_version_names() -> tuple[str, ...]:
+    """Return all registered preset harness version names."""
+    return tuple(_PRESETS.keys())
 
 
 def get_config(name: str) -> HarnessConfig:

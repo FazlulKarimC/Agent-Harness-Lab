@@ -64,6 +64,7 @@ def test_runner_populates_separate_latencies_and_trace_path(tmp_path: Path) -> N
     assert res.model_latency_ms >= 0.0
     assert res.tool_latency_ms >= 0.0
     assert res.trace_path is not None
+    assert "\\" not in res.trace_path
     spans = [
         json.loads(line)
         for line in Path(res.trace_path).read_text(encoding="utf-8").splitlines()
@@ -73,7 +74,6 @@ def test_runner_populates_separate_latencies_and_trace_path(tmp_path: Path) -> N
 
 
 def test_traced_model_excludes_rate_limiter_sleep_from_latency(tmp_path: Path) -> None:
-    from hlab.evals.schema import Scenario
     from hlab.harness.config import V0
     from hlab.models.caching import CachingModel, compute_run_fingerprint
     from hlab.models.factory import RateLimiter
@@ -107,12 +107,53 @@ def test_traced_model_excludes_rate_limiter_sleep_from_latency(tmp_path: Path) -
         rt.shutdown()
 
     assert cmodel.last_throttle_wait_ms >= 20.0
-    # Net inference time should reflect ScriptedModel (< 20ms), NOT the ~50ms limiter sleep
+    # Net inference time AND OTel llm.call span duration exclude the ~50ms limiter sleep
     assert tm.model_latency_ms < 25.0
     spans = [
         json.loads(line)
         for line in (tmp_path / "net_latency.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     llm = next(s for s in spans if s["name"] == "llm.call")
+    assert llm["duration_ms"] < 25.0
     assert llm["attributes"]["llm.throttle_wait_ms"] == cmodel.last_throttle_wait_ms
     assert llm["attributes"]["llm.latency_ms"] < 25.0
+    assert any(s["name"] == "llm.throttle_wait" for s in spans)
+
+
+def test_traced_model_excludes_retry_backoff_from_net_latency(tmp_path: Path) -> None:
+    from hlab.models.factory import RetryingModel
+
+    class _Transient(Exception):
+        status_code = 503
+
+    inner = ScriptedModel(
+        steps=[{"tool": "final_answer", "args": {"answer": "ok"}}],
+        tokens_per_call=(40, 8),
+    )
+    orig_gen = inner.generate
+    seen = {"n": 0}
+
+    def _flaky(*args, **kwargs):
+        seen["n"] += 1
+        if seen["n"] == 1:
+            raise _Transient("503")
+        return orig_gen(*args, **kwargs)
+
+    inner.generate = _flaky  # type: ignore[method-assign]
+    retrying = RetryingModel(inner, max_retries=2, base_delay_s=0.05, sleeper=time.sleep)
+    rt = create_run_tracing(tmp_path / "retry_latency.jsonl")
+    try:
+        tm = TracedModel(retrying, tracer=rt.tracer)
+        tm.generate([ChatMessage(role="user", content="hi")], tools_to_call_from=[])
+    finally:
+        rt.shutdown()
+
+    assert tm.model_latency_ms < 30.0
+    spans = [
+        json.loads(line)
+        for line in (tmp_path / "retry_latency.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    llm = next(s for s in spans if s["name"] == "llm.call")
+    assert llm["attributes"]["llm.retry_count"] == 1
+    assert llm["attributes"]["llm.retry_wait_ms"] == 50.0
+    assert llm["attributes"]["llm.latency_ms"] < 30.0

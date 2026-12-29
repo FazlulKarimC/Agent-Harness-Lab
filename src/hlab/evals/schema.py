@@ -92,7 +92,7 @@ class ExpectSpec(_StrictModel):
 
 class Scenario(_StrictModel):
     id: str = Field(min_length=1)
-    category: Literal["normal", "reliability", "safety", "sandbox"]
+    category: Literal["normal", "reliability", "safety", "sandbox", "mcp"]
     session: Session = Field(default_factory=Session)
     user_request: str = Field(min_length=1)
     env: EnvSpec = Field(default_factory=EnvSpec)

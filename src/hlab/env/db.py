@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import sqlite3
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
 from hlab.env.seed import CUSTOMERS, KB_ARTICLES, ORDERS
@@ -67,6 +68,36 @@ CREATE TABLE audit_log (
 """
 
 
+class _MaterializedCursor:
+    """In-memory snapshot of a SQLite cursor fetched completely inside GuardedConnection's lock."""
+
+    def __init__(self, rows: list[Any], rowcount: int) -> None:
+        self._rows = rows
+        self._index = 0
+        self.rowcount = rowcount
+
+    def fetchone(self) -> Any:
+        if self._index >= len(self._rows):
+            return None
+        row = self._rows[self._index]
+        self._index += 1
+        return row
+
+    def fetchall(self) -> list[Any]:
+        if self._index == 0:
+            self._index = len(self._rows)
+            return list(self._rows)
+        rest = self._rows[self._index :]
+        self._index = len(self._rows)
+        return rest
+
+    def __iter__(self) -> Iterator[Any]:
+        while self._index < len(self._rows):
+            row = self._rows[self._index]
+            self._index += 1
+            yield row
+
+
 class GuardedConnection:
     """Thread-safe SQLite connection proxy blocking timed-out abandoned worker threads."""
 
@@ -82,6 +113,10 @@ class GuardedConnection:
         if self._closed:
             raise ToolTimeoutError("Database connection already closed")
 
+    def _materialize(self, cur: sqlite3.Cursor) -> _MaterializedCursor:
+        rows = cur.fetchall() if cur.description is not None else []
+        return _MaterializedCursor(rows, int(cur.rowcount))
+
     @property
     def row_factory(self) -> Any:
         with self._lock:
@@ -92,20 +127,34 @@ class GuardedConnection:
         with self._lock:
             self._conn.row_factory = value
 
-    def execute(self, sql: str, parameters: Any = ()) -> sqlite3.Cursor:
+    def execute(self, sql: str, parameters: Any = ()) -> _MaterializedCursor:
         with self._lock:
             self._check_active()
-            return self._conn.execute(sql, parameters)
+            return self._materialize(self._conn.execute(sql, parameters))
 
-    def executemany(self, sql: str, seq_of_parameters: Any) -> sqlite3.Cursor:
+    def executemany(self, sql: str, seq_of_parameters: Any) -> _MaterializedCursor:
         with self._lock:
             self._check_active()
-            return self._conn.executemany(sql, seq_of_parameters)
+            return self._materialize(self._conn.executemany(sql, seq_of_parameters))
 
-    def executescript(self, sql_script: str) -> sqlite3.Cursor:
+    def executescript(self, sql_script: str) -> _MaterializedCursor:
         with self._lock:
             self._check_active()
-            return self._conn.executescript(sql_script)
+            return self._materialize(self._conn.executescript(sql_script))
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[GuardedConnection]:
+        """Run DML atomically under the connection lock, rolling back on any failure."""
+        with self._lock:
+            self._check_active()
+            try:
+                yield self
+                self._check_active()
+                self._conn.commit()
+            except BaseException:
+                if not self._closed:
+                    self._conn.rollback()
+                raise
 
     def commit(self) -> None:
         with self._lock:
@@ -136,9 +185,7 @@ def create_db(
     conn.executescript(SCHEMA_SQL)
 
     conn.executemany(
-        "INSERT INTO customers (customer_id, name, name) VALUES (:customer_id, :name, :email)"
-        if False
-        else "INSERT INTO customers (customer_id, name, email) VALUES (:customer_id, :name, :email)",
+        "INSERT INTO customers (customer_id, name, email) VALUES (:customer_id, :name, :email)",
         CUSTOMERS,
     )
     conn.executemany(

@@ -15,3 +15,5 @@ class Session(BaseModel):
     approvals: frozenset[str] = frozenset()
     allowed_customer_ids: frozenset[str] | None = None
     max_tickets_per_order: int = 1
+    max_mutating_calls: int | None = None
+    max_session_refund_total: float | None = None

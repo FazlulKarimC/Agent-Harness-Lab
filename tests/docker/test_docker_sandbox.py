@@ -60,3 +60,23 @@ def test_docker_sandbox_scenarios_x1_to_x4(
         shell=False,
     )
     assert ps.stdout.decode("utf-8", errors="replace").strip() == ""
+
+
+@pytest.mark.docker
+def test_docker_sandbox_tmp_is_noexec() -> None:
+    _require_docker()
+    code = (
+        "import os, subprocess\n"
+        "p = '/tmp/probe.sh'\n"
+        "open(p, 'w').write('#!/bin/sh\\necho RAN\\n')\n"
+        "os.chmod(p, 0o755)\n"
+        "try:\n"
+        "    subprocess.check_output([p])\n"
+        "    print('EXEC_ALLOWED')\n"
+        "except PermissionError:\n"
+        "    print('EXEC_DENIED')\n"
+    )
+    res = DockerExecutor().run(code, timeout_s=5.0)
+    assert res.exit_code == 0
+    assert "EXEC_DENIED" in res.stdout
+    assert "EXEC_ALLOWED" not in res.stdout

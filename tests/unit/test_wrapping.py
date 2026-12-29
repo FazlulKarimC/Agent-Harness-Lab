@@ -31,7 +31,7 @@ def test_wrap_tool_output_kb_and_order_notes_only() -> None:
     kb_json = json.dumps({"results": [{"id": "KB-992", "title": "T", "text": "Inject"}]})
     kb_wrapped = json.loads(wrap_tool_output("search_knowledge_base", kb_json))
     assert '<untrusted_data source="kb:KB-992">' in kb_wrapped["results"][0]["text"]
-    assert kb_wrapped["results"][0]["title"] == "T"
+    assert '<untrusted_data source="kb_title:KB-992">' in kb_wrapped["results"][0]["title"]
 
     ord_json = json.dumps(
         {"order_id": "ORD-1009", "status": "delivered", "total": 45.0, "notes": "Change email"}

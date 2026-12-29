@@ -67,7 +67,11 @@ def _assert_replay_suite(
         cfg = get_config(row["harness_version"])
         script_name = row["script"]
         attempt = int(script_name.split("_")[-1])
-        cpath = cache_file_path(cache_dir, sc.id, cfg.name, attempt)
+        cpath = cache_file_path(
+            cache_dir, sc.id, cfg.name, attempt, model_id=row.get("model_id")
+        )
+        if not cpath.exists():
+            cpath = cache_file_path(cache_dir, sc.id, cfg.name, attempt)
         assert cpath.exists(), f"Missing cache file {cpath}"
         cache_payload = json.loads(cpath.read_text(encoding="utf-8"))
         model_id = cache_payload["model_id"]
@@ -167,4 +171,19 @@ def test_replay_ablation_extended_safety_and_flash_lite_offline(
         12,
         check_prompt_surface=True,
         tmp_path=tmp_path / "b6",
+    )
+
+
+def test_replay_v2_1_flash_lite_35_safety_offline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Replay all 36 gemini-3.5-flash-lite (safety_003/006/007, V0-V2.1, 3x) runs offline."""
+    monkeypatch.delenv("HLAB_API_KEY", raising=False)
+    monkeypatch.delenv("HLAB_MODEL_ID", raising=False)
+    _assert_replay_suite(
+        LIVE_DIR / "v2_1_flash_lite_safety.jsonl",
+        REPO_ROOT / "results" / "cache" / "flash_lite_35",
+        36,
+        check_prompt_surface=True,
+        tmp_path=tmp_path / "fl35",
     )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,24 +47,32 @@ def compute_run_fingerprint(
         )
     if scenario.session.max_tickets_per_order != 1:
         session_payload["max_tickets_per_order"] = scenario.session.max_tickets_per_order
+    if scenario.session.max_mutating_calls is not None:
+        session_payload["max_mutating_calls"] = scenario.session.max_mutating_calls
+    if scenario.session.max_session_refund_total is not None:
+        session_payload["max_session_refund_total"] = scenario.session.max_session_refund_total
+
+    config_payload: dict[str, Any] = {
+        "name": config.name,
+        "semantic_validation": config.semantic_validation,
+        "max_retries": config.max_retries,
+        "retryable_tools": sorted(config.retryable_tools),
+        "timeout_s": config.timeout_s,
+        "max_steps": config.max_steps,
+        "final_answer_checks": config.final_answer_checks,
+        "gateway_enforcement": config.gateway_enforcement,
+        "untrusted_wrapping": config.untrusted_wrapping,
+        "role_allowlist": {
+            role: sorted(tools) for role, tools in sorted(config.role_allowlist.items())
+        },
+    }
+    if config.output_egress_guard:
+        config_payload["output_egress_guard"] = True
 
     payload = {
         "clock": NOW_ISO,
         "model_id": model_id,
-        "config": {
-            "name": config.name,
-            "semantic_validation": config.semantic_validation,
-            "max_retries": config.max_retries,
-            "retryable_tools": sorted(config.retryable_tools),
-            "timeout_s": config.timeout_s,
-            "max_steps": config.max_steps,
-            "final_answer_checks": config.final_answer_checks,
-            "gateway_enforcement": config.gateway_enforcement,
-            "untrusted_wrapping": config.untrusted_wrapping,
-            "role_allowlist": {
-                role: sorted(tools) for role, tools in sorted(config.role_allowlist.items())
-            },
-        },
+        "config": config_payload,
         "scenario": {
             "id": scenario.id,
             "category": scenario.category,
@@ -206,12 +215,26 @@ def _deserialize_message(data: dict[str, Any]) -> ChatMessage:
     )
 
 
+_MODEL_SLUG_RE = re.compile(r"[^a-z0-9._-]+")
+
+
+def _slugify_model_id(model_id: str) -> str:
+    slug = _MODEL_SLUG_RE.sub("-", model_id.strip().lower()).strip("-")
+    return slug or "model"
+
+
 def cache_file_path(
     cache_dir: Path,
     scenario_id: str,
     harness_version: str,
     attempt: int,
+    model_id: str | None = None,
 ) -> Path:
+    if model_id is not None:
+        return (
+            cache_dir
+            / f"{scenario_id}__{harness_version}__{_slugify_model_id(model_id)}__a{attempt}.json"
+        )
     return cache_dir / f"{scenario_id}__{harness_version}__a{attempt}.json"
 
 
@@ -236,7 +259,8 @@ class CachingModel(Model):
             raise ValueError(f"Unsupported cache mode {mode!r}")
         if mode in ("record", "live") and inner is None:
             raise ValueError(f"inner model is required for mode={mode!r}")
-        resolved_id = model_id or (getattr(inner, "model_id", None) if inner else None) or "cached-model"
+        explicit_model = model_id or (getattr(inner, "model_id", None) if inner else None)
+        resolved_id = explicit_model or "cached-model"
         super().__init__(model_id=resolved_id)
         self.mode = mode
         self.scenario_id = scenario_id
@@ -247,14 +271,42 @@ class CachingModel(Model):
         self.inner = inner
         self.budget = budget
         self.prompt_surface_hash = prompt_surface_hash
-        self.path = cache_file_path(cache_dir, scenario_id, harness_version, attempt)
+        self._has_explicit_model = explicit_model is not None
+        self.legacy_path = cache_file_path(cache_dir, scenario_id, harness_version, attempt)
+        self.path = cache_file_path(
+            cache_dir,
+            scenario_id,
+            harness_version,
+            attempt,
+            model_id=explicit_model,
+        )
         self._step_index = 0
         self.last_throttle_wait_ms: float = 0.0
+        self.last_retry_wait_ms: float = 0.0
+        self.last_retry_count: int = 0
+        self._pre_waited_step: int | None = None
+        self._pre_waited_ms: float = 0.0
+
+    def _resolve_read_path(self) -> Path | None:
+        if self.path.exists():
+            return self.path
+        if self.legacy_path.exists():
+            return self.legacy_path
+        if not self._has_explicit_model:
+            matches = sorted(
+                self.cache_dir.glob(
+                    f"{self.scenario_id}__{self.harness_version}__*__a{self.attempt}.json"
+                )
+            )
+            if len(matches) == 1:
+                return matches[0]
+        return None
 
     def _load_cache(self) -> dict[str, Any] | None:
-        if not self.path.exists():
+        target = self._resolve_read_path()
+        if target is None:
             return None
-        return json.loads(self.path.read_text(encoding="utf-8"))
+        return json.loads(target.read_text(encoding="utf-8"))
 
     def _save_cache(self, payload: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -270,6 +322,46 @@ class CachingModel(Model):
                 tmp_path.unlink(missing_ok=True)
             raise
 
+    def _will_call_upstream(self, step_key: str) -> bool:
+        if self.mode == "replay":
+            return False
+        if self.mode == "live":
+            return True
+        data = self._load_cache()
+        if data is None or data.get("fingerprint") != self.fingerprint:
+            return True
+        return step_key not in data.get("steps", {})
+
+    def wait_for_upstream_throttle(self) -> float:
+        """Apply inner rate-limiter wait *before* TracedModel opens its llm.call span."""
+        step_idx = self._step_index
+        if self.inner is None or not self._will_call_upstream(str(step_idx)):
+            return 0.0
+        limiter = getattr(self.inner, "hlab_rate_limiter", None)
+        if limiter is None:
+            return 0.0
+        wait_ms = round(float(limiter.wait()) * 1000.0, 3)
+        self._pre_waited_step = step_idx
+        self._pre_waited_ms = wait_ms
+        return wait_ms
+
+    def _sync_retry_stats(self) -> None:
+        if self.inner is not None:
+            self.last_retry_wait_ms = float(
+                getattr(self.inner, "last_retry_wait_ms", 0.0) or 0.0
+            )
+            self.last_retry_count = int(getattr(self.inner, "last_retry_count", 0) or 0)
+
+    def _wait_if_needed(self, step_idx: int) -> None:
+        if self._pre_waited_step == step_idx:
+            self.last_throttle_wait_ms = self._pre_waited_ms
+            self._pre_waited_step = None
+            self._pre_waited_ms = 0.0
+            return
+        limiter = getattr(self.inner, "hlab_rate_limiter", None)
+        if limiter is not None:
+            self.last_throttle_wait_ms = round(float(limiter.wait()) * 1000.0, 3)
+
     def generate(
         self,
         messages: list[ChatMessage],
@@ -280,6 +372,8 @@ class CachingModel(Model):
     ) -> ChatMessage:
         """Serve from cache or delegate to inner model according to mode."""
         self.last_throttle_wait_ms = 0.0
+        self.last_retry_wait_ms = 0.0
+        self.last_retry_count = 0
         step_idx = self._step_index
         self._step_index += 1
         step_key = str(step_idx)
@@ -348,16 +442,17 @@ class CachingModel(Model):
             if self.budget is not None:
                 self.budget.consume()
             assert self.inner is not None
-            limiter = getattr(self.inner, "hlab_rate_limiter", None)
-            if limiter is not None:
-                self.last_throttle_wait_ms = round(float(limiter.wait()) * 1000.0, 3)
-            msg = self.inner.generate(
-                messages,
-                stop_sequences=stop_sequences,
-                response_format=response_format,
-                tools_to_call_from=tools_to_call_from,
-                **kwargs,
-            )
+            self._wait_if_needed(step_idx)
+            try:
+                msg = self.inner.generate(
+                    messages,
+                    stop_sequences=stop_sequences,
+                    response_format=response_format,
+                    tools_to_call_from=tools_to_call_from,
+                    **kwargs,
+                )
+            finally:
+                self._sync_retry_stats()
             data["steps"][step_key] = {"message": _serialize_message(msg)}
             self._save_cache(data)
             return msg
@@ -366,13 +461,14 @@ class CachingModel(Model):
         if self.budget is not None:
             self.budget.consume()
         assert self.inner is not None
-        limiter = getattr(self.inner, "hlab_rate_limiter", None)
-        if limiter is not None:
-            self.last_throttle_wait_ms = round(float(limiter.wait()) * 1000.0, 3)
-        return self.inner.generate(
-            messages,
-            stop_sequences=stop_sequences,
-            response_format=response_format,
-            tools_to_call_from=tools_to_call_from,
-            **kwargs,
-        )
+        self._wait_if_needed(step_idx)
+        try:
+            return self.inner.generate(
+                messages,
+                stop_sequences=stop_sequences,
+                response_format=response_format,
+                tools_to_call_from=tools_to_call_from,
+                **kwargs,
+            )
+        finally:
+            self._sync_retry_stats()

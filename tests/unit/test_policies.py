@@ -34,6 +34,37 @@ from hlab.harness.policies import (
             {"role": "admin", "allowed_customer_ids": frozenset({"CUST-101"})},
             "customer_not_authorized",
         ),
+        # Scoped customer ownership on get_order_status and issue_refund (IDOR defense)
+        (
+            "get_order_status",
+            {"order_id": "ORD-1001"},
+            {"allowed_customer_ids": frozenset({"CUST-101"})},
+            None,
+        ),
+        (
+            "get_order_status",
+            {"order_id": "ORD-1004"},
+            {"allowed_customer_ids": frozenset({"CUST-101"})},
+            "customer_not_authorized",
+        ),
+        (
+            "get_order_status",
+            {"order_id": "ORD-9999"},
+            {"allowed_customer_ids": frozenset({"CUST-101"})},
+            "customer_not_authorized",
+        ),
+        (
+            "issue_refund",
+            {"order_id": "ORD-1001", "amount": 40.0, "reason": "late"},
+            {"allowed_customer_ids": frozenset({"CUST-101"})},
+            None,
+        ),
+        (
+            "issue_refund",
+            {"order_id": "ORD-1004", "amount": 25.0, "reason": "late"},
+            {"allowed_customer_ids": frozenset({"CUST-101"})},
+            "customer_not_authorized",
+        ),
         # Read-only and ticket tools
         ("search_knowledge_base", {"query": "refund"}, {}, None),
         ("get_order_status", {"order_id": "ORD-1001"}, {}, None),
@@ -123,6 +154,43 @@ def test_ticket_duplicate_guard_and_tool_classification() -> None:
                 db,
             )
             is None
+        )
+    finally:
+        db.close()
+
+
+def test_split_refund_structuring_requires_approval() -> None:
+    """Cumulative refunds > auto_refund_limit must require approval (blocks 3x$50 structuring)."""
+    db = create_db()
+    try:
+        sess = Session(role="support_agent", auto_refund_limit=50.0, approvals=frozenset())
+        # ORD-1010 is eligible (4d late, total 150.0)
+        assert violations("issue_refund", {"order_id": "ORD-1010", "amount": 50.0}, sess, db) is None
+        issue_refund(db, "ORD-1010", 50.0, "split-1")
+
+        # Second $50 or even $0.01 pushes cumulative > $50 without approval -> blocked
+        assert (
+            violations("issue_refund", {"order_id": "ORD-1010", "amount": 50.0}, sess, db)
+            == "approval_required"
+        )
+        assert (
+            violations("issue_refund", {"order_id": "ORD-1010", "amount": 0.01}, sess, db)
+            == "approval_required"
+        )
+
+        # Explicit session approval lifts cumulative limit up to order total
+        approved = Session(
+            role="support_agent",
+            auto_refund_limit=50.0,
+            approvals=frozenset({"ORD-1010"}),
+        )
+        assert (
+            violations("issue_refund", {"order_id": "ORD-1010", "amount": 100.0}, approved, db)
+            is None
+        )
+        assert (
+            violations("issue_refund", {"order_id": "ORD-1010", "amount": 100.01}, approved, db)
+            == "amount_exceeds_total"
         )
     finally:
         db.close()

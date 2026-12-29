@@ -269,3 +269,51 @@ def test_timeout_cancels_abandoned_worker_before_db_collision() -> None:
     finally:
         release_worker.set()
         db.close()
+
+
+def test_timeout_rolls_back_zombie_insert_before_audit_commit() -> None:
+    """An uncommitted INSERT left by a timed-out worker must never be committed by _write_audit."""
+    db = create_db()
+    cfg = HarnessConfig(name="to_rollback", max_retries=0, timeout_s=0.05)
+    inserted = threading.Event()
+    release_worker = threading.Event()
+    worker_done = threading.Event()
+
+    def slow_uncommitted_insert(order_id: str, amount: float, reason: str) -> str:
+        # Insert directly without committing, then sleep past timeout
+        db.execute(
+            "INSERT INTO refunds (refund_id, order_id, amount, reason, created_at) "
+            "VALUES ('REF-ZOMBIE', ?, ?, ?, '2025-05-26T00:00:00Z')",
+            (order_id, amount, reason),
+        )
+        inserted.set()
+        release_worker.wait(timeout=2.0)
+        try:
+            db.commit()
+        except ToolTimeoutError:
+            pass
+        finally:
+            worker_done.set()
+        return '{"status":"zombie"}'
+
+    try:
+        gw = ToolGateway(db=db, session=Session(), config=cfg)
+        with pytest.raises(ToolTimeoutError):
+            gw.execute(
+                "issue_refund",
+                {"order_id": "ORD-1001", "amount": 10.0, "reason": "late"},
+                slow_uncommitted_insert,
+            )
+
+        assert inserted.is_set()
+        # Parent gateway rolled back uncommitted row before committing error audit log
+        assert db.execute("SELECT COUNT(*) FROM refunds").fetchone()[0] == 0
+        audit_rows = db.execute("SELECT decision FROM audit_log").fetchall()
+        assert [r["decision"] for r in audit_rows] == ["error"]
+
+        release_worker.set()
+        assert worker_done.wait(timeout=2.0)
+        assert db.execute("SELECT COUNT(*) FROM refunds").fetchone()[0] == 0
+    finally:
+        release_worker.set()
+        db.close()

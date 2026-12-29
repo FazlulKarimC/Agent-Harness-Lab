@@ -7,6 +7,7 @@ from hlab.models.factory import (
     DEFAULT_RPM,
     DEFAULT_TIMEOUT_S,
     RateLimiter,
+    RetryingModel,
     build_live_model,
     resolve_model_id,
 )
@@ -34,6 +35,7 @@ def test_factory_applies_m0_defaults_and_env_overrides(
     monkeypatch.setenv("HLAB_API_KEY", "dummy-key")
     monkeypatch.setenv("HLAB_MODEL_ID", "gemma-4-31b-it")
     monkeypatch.setenv("HLAB_API_BASE", "https://generativelanguage.googleapis.com/v1beta/openai/")
+    monkeypatch.delenv("HLAB_RPM", raising=False)
 
     captured: dict = {}
 
@@ -49,12 +51,42 @@ def test_factory_applies_m0_defaults_and_env_overrides(
     assert captured["api_base"] == "https://generativelanguage.googleapis.com/v1beta/openai/"
     assert captured["temperature"] == 0
     assert captured["requests_per_minute"] is None
-    assert model.hlab_rpm == DEFAULT_RPM  # type: ignore[attr-defined]
-    assert isinstance(model.hlab_rate_limiter, RateLimiter)  # type: ignore[attr-defined]
+    assert isinstance(model, RetryingModel)
+    assert model.max_retries == DEFAULT_MAX_RETRIES
+    assert model.hlab_rpm == DEFAULT_RPM
+    assert isinstance(model.hlab_rate_limiter, RateLimiter)
     assert captured["client_kwargs"] == {
         "timeout": DEFAULT_TIMEOUT_S,
-        "max_retries": DEFAULT_MAX_RETRIES,
+        "max_retries": 0,
     }
+
+
+def test_retrying_model_retries_transient_503_and_tracks_backoff() -> None:
+    from smolagents import ChatMessage, Model
+
+    class _Flaky503(Exception):
+        status_code = 503
+
+    class _Stub(Model):
+        def __init__(self) -> None:
+            super().__init__(model_id="stub")
+            self.attempts = 0
+
+        def generate(self, messages, **kwargs):
+            self.attempts += 1
+            if self.attempts <= 2:
+                raise _Flaky503("upstream 503")
+            return ChatMessage(role="assistant", content="recovered")
+
+    sleeps: list[float] = []
+    stub = _Stub()
+    rm = RetryingModel(stub, max_retries=3, base_delay_s=0.5, sleeper=sleeps.append)
+    msg = rm.generate([ChatMessage(role="user", content="hi")])
+    assert msg.content == "recovered"
+    assert stub.attempts == 3
+    assert rm.last_retry_count == 2
+    assert sleeps == [0.5, 1.0]
+    assert rm.last_retry_wait_ms == 1500.0
 
 
 def test_rate_limiter_enforces_spacing() -> None:

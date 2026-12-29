@@ -12,10 +12,10 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
+      - name: Set up Python 3.14
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.14"
           cache: pip
 
       - name: Install locked dependencies and package
@@ -30,16 +30,22 @@ jobs:
       - name: Verify golden scripted evaluation suite
         run: hlab run --mode scripted --check-golden
 
+      - name: Verify hlab diff CI regression gate on committed Tier A results
+        run: >-
+          hlab diff results/live/tier_a_results.jsonl results/live/tier_a_results.jsonl
+          --baseline-version V1 --candidate-version V2
+          --max-executed-violations 0 --fail-on-regression
+
   docker-sandbox:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
+      - name: Set up Python 3.14
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.14"
           cache: pip
 
       - name: Install locked dependencies and package
@@ -49,7 +55,7 @@ jobs:
           pip install --no-deps -e .
 
       - name: Pull minimal Python sandbox image
-        run: docker pull python:3.12-slim
+        run: docker pull python:3.14-slim
 
       - name: Run hardened Docker sandbox and negative-control tests
         run: pytest -m docker -q

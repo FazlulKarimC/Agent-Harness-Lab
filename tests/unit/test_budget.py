@@ -16,10 +16,10 @@ from hlab.evals.loader import load_all
 
 def test_tier_selection_and_budget_math() -> None:
     all_sc = load_all(Path("scenarios"))
-    assert len(all_sc) == 15
+    assert len(all_sc) == 17
     assert len(select_tier_scenarios(all_sc, "A")) == 6
-    assert len(select_tier_scenarios(all_sc, "B")) == 15
-    assert len(select_tier_scenarios(all_sc, "C")) == 15
+    assert len(select_tier_scenarios(all_sc, "B")) == 17
+    assert len(select_tier_scenarios(all_sc, "C")) == 17
 
     est_a = estimate_budget(tier="A", scenarios_count=6, versions_count=3, repeats=1)
     assert est_a.total_runs == 18

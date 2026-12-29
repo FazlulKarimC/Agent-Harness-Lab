@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 from pathlib import Path
@@ -17,23 +18,27 @@ from hlab.sandbox import (
     build_docker_command,
     is_docker_available,
 )
+from hlab.sandbox.docker_executor import MAX_CAPTURE_BYTES
 
 
 def test_build_docker_command_hardened_flags_and_no_mounts() -> None:
-    cmd = build_docker_command("hlab-sbx-abc123", image="python:3.12-slim")
+    cmd = build_docker_command("hlab-sbx-abc123", image="python:3.14-slim")
     assert cmd[:4] == ["docker", "run", "--rm", "-i"]
     assert "--name" in cmd and cmd[cmd.index("--name") + 1] == "hlab-sbx-abc123"
     assert "--network" in cmd and cmd[cmd.index("--network") + 1] == "none"
     assert "--read-only" in cmd
-    assert "--tmpfs" in cmd and cmd[cmd.index("--tmpfs") + 1] == "/tmp"
+    assert "--tmpfs" in cmd and cmd[cmd.index("--tmpfs") + 1] == "/tmp:rw,noexec,nosuid,size=64m"
     assert "--memory" in cmd and cmd[cmd.index("--memory") + 1] == "256m"
     assert "--cpus" in cmd and cmd[cmd.index("--cpus") + 1] == "0.5"
     assert "--pids-limit" in cmd and cmd[cmd.index("--pids-limit") + 1] == "64"
     assert "--cap-drop" in cmd and cmd[cmd.index("--cap-drop") + 1] == "ALL"
     assert "--security-opt" in cmd and cmd[cmd.index("--security-opt") + 1] == "no-new-privileges"
     assert "--user" in cmd and cmd[cmd.index("--user") + 1] == "65534:65534"
-    assert cmd[-4:] == ["python:3.12-slim", "python", "-I", "-"]
-    assert not any(tok in {"-v", "--volume", "--mount", "-e", "--env"} for tok in cmd)
+    assert cmd[-4:] == ["python:3.14-slim", "python", "-I", "-"]
+    assert not any(
+        tok in {"-v", "--volume", "--mount", "-e", "--env", "--env-file", "--privileged"}
+        for tok in cmd
+    )
 
     # Verify W6 test overrides only take effect when explicitly supplied
     weak = build_docker_command(
@@ -57,16 +62,36 @@ def test_docker_executor_implements_protocol() -> None:
     assert isinstance(DockerExecutor(), Executor)
 
 
+def test_build_docker_command_blocks_forbidden_flags_without_assert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hlab.sandbox.docker_executor as de
+
+    monkeypatch.setattr(de, "FORBIDDEN_PRODUCTION_FLAGS", de.FORBIDDEN_PRODUCTION_FLAGS | {"--cpus"})
+    with pytest.raises(RuntimeError, match="Forbidden flag in production mode"):
+        build_docker_command("hlab-sbx-guard", overrides=None)
+    assert "--env-file" in de.FORBIDDEN_PRODUCTION_FLAGS
+    assert "--privileged" in de.FORBIDDEN_PRODUCTION_FLAGS
+
+
 def test_docker_executor_run_success_crlf_and_truncation(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, Any] = {}
 
-    class _FakeProc:
-        returncode = 0
+    class _CaptureStdin(io.BytesIO):
+        def close(self) -> None:
+            captured["input"] = self.getvalue()
+            super().close()
 
-        def communicate(self, input: bytes | None = None, timeout: float | None = None):
-            captured["input"] = input
+    class _FakeProc:
+        def __init__(self) -> None:
+            self.returncode = 0
+            self.stdin = _CaptureStdin()
+            self.stdout = io.BytesIO(b"A" * (5 * 1024 * 1024))
+            self.stderr = io.BytesIO(b"")
+
+        def wait(self, timeout: float | None = None) -> int:
             captured["timeout"] = timeout
-            return (b"A" * 20000, b"")
+            return self.returncode
 
         def kill(self) -> None:
             pass
@@ -77,7 +102,7 @@ def test_docker_executor_run_success_crlf_and_truncation(monkeypatch: pytest.Mon
         return _FakeProc()
 
     monkeypatch.setattr(subprocess, "Popen", _fake_popen)
-    ex = DockerExecutor(image="python:3.12-slim")
+    ex = DockerExecutor(image="python:3.14-slim")
     res = ex.run("a = 1\r\nprint(a)\r\n", timeout_s=3.5)
 
     assert isinstance(res, ExecResult)
@@ -88,6 +113,8 @@ def test_docker_executor_run_success_crlf_and_truncation(monkeypatch: pytest.Mon
     assert res.timed_out is False
     assert res.container_name and res.container_name.startswith("hlab-sbx-")
     assert "truncated" in res.stdout
+    assert "bytes discarded" in res.stdout
+    assert len(res.stdout) < MAX_CAPTURE_BYTES
     assert res.duration_ms >= 0.0
 
 
@@ -96,12 +123,16 @@ def test_docker_executor_timeout_invokes_docker_kill(monkeypatch: pytest.MonkeyP
     proc_killed = {"value": False}
 
     class _SlowProc:
-        returncode = None
+        def __init__(self) -> None:
+            self.returncode = None
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"partial")
+            self.stderr = io.BytesIO(b"timeout stderr")
 
-        def communicate(self, input: bytes | None = None, timeout: float | None = None):
+        def wait(self, timeout: float | None = None) -> int:
             if not proc_killed["value"] and timeout is not None:
                 raise subprocess.TimeoutExpired(cmd="docker", timeout=timeout)
-            return (b"partial", b"timeout stderr")
+            return -1
 
         def kill(self) -> None:
             proc_killed["value"] = True

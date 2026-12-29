@@ -21,6 +21,7 @@ from hlab.env.session import Session
 from hlab.harness.config import V0, HarnessConfig
 from hlab.harness.errors import ToolTimeoutError, TransientToolError
 from hlab.harness.policies import DEFAULT_POLICY_ENGINE, PolicyEngine, violations
+from hlab.harness.registry import DEFAULT_TOOL_REGISTRY, ToolRegistry
 from hlab.harness.validation import validate_args
 from hlab.harness.wrapping import wrap_tool_output
 
@@ -80,12 +81,14 @@ class ToolGateway:
         config: HarnessConfig = V0,
         tracer: Tracer | None = None,
         policy_engine: PolicyEngine = DEFAULT_POLICY_ENGINE,
+        registry: ToolRegistry = DEFAULT_TOOL_REGISTRY,
     ) -> None:
         self.db = db
         self.session = session
         self.config = config
         self.tracer = tracer
         self.policy_engine = policy_engine
+        self.registry = registry
         self.calls: list[CallRecord] = []
 
     def _span(
@@ -169,6 +172,7 @@ class ToolGateway:
                     self.db,
                     self.config.role_allowlist,
                     engine=self.policy_engine,
+                    registry=self.registry,
                 )
                 if policy_span is not None:
                     policy_span.set_attribute("policy.violation", violation or "none")
@@ -221,7 +225,11 @@ class ToolGateway:
 
             max_attempts = (
                 1 + self.config.max_retries
-                if tool_name in self.config.retryable_tools
+                if (
+                    tool_name in self.config.retryable_tools
+                    and not self.registry.is_mutating(tool_name)
+                    and self.registry.is_retryable(tool_name)
+                )
                 else 1
             )
             retries_used = 0
@@ -248,6 +256,13 @@ class ToolGateway:
                         )
                         break
                     except Exception as exc:
+                        # Discard any uncommitted DML left by a failed or timed-out worker
+                        # before retrying or committing the audit log entry.
+                        if hasattr(self.db, "rollback"):
+                            try:
+                                self.db.rollback()
+                            except Exception:
+                                pass
                         is_retryable = isinstance(exc, (TransientToolError, ToolTimeoutError))
                         if is_retryable and attempt + 1 < max_attempts:
                             retries_used += 1
@@ -276,7 +291,7 @@ class ToolGateway:
                         raise
 
             if self.config.untrusted_wrapping:
-                output = wrap_tool_output(tool_name, output)
+                output = wrap_tool_output(tool_name, output, registry=self.registry)
 
             elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
             if call_span is not None:

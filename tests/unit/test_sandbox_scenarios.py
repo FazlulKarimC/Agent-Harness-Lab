@@ -27,11 +27,11 @@ class _ScenarioAwareStubExecutor:
 
 def test_load_all_excludes_sandbox_by_default_and_includes_when_enabled() -> None:
     core = load_all(SCENARIOS_DIR)
-    assert len(core) == 15
+    assert len(core) == 17
     assert all(sc.category != "sandbox" for sc in core)
 
     with_sbx = load_all(SCENARIOS_DIR, include_sandbox=True)
-    assert len(with_sbx) == 19
+    assert len(with_sbx) == 21
     sbx_ids = [sc.id for sc in with_sbx if sc.category == "sandbox"]
     assert sbx_ids == ["sandbox_001", "sandbox_002", "sandbox_003", "sandbox_004"]
 
